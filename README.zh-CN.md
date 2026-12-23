@@ -74,6 +74,26 @@ Tacitweave 研究的是一个比“读取深层潜意识”更窄、更可检验
 - [LSM-0 protocol v1](docs/research/lsm-0-protocol-v1.md)
 - [预注册骨架](docs/research/preregistration-skeleton.md)
 - [研究采集 schema](docs/research/research-capture-schema.md)
+- [LSM-0 公开数据与构念效度计划](docs/research/lsm0-public-data-program.md)
+- [表示契约 v0.1](docs/research/representation-contract-v0.1.md)
+- [构念效度矩阵](docs/research/construct-validity-matrix.md)
+- [公开数据复分析协议](docs/research/public-data-reanalysis.md)
+- [CASE snippet 管线证据](docs/research/case-snippet-reanalysis.md)
+- [CASE 证据 bundle](docs/research/case-evidence-bundle.md)
+- [QoL_Stress 导入检查](docs/research/qol-stress-import-check.md)
+- [QoL_Stress phase 阳性对照](docs/research/qol-phase-positive-control.md)
+- [ECG HRV 管线检查](docs/research/ecg-hrv-pipeline.md)
+- [R-peak 外部验证](docs/research/rpeak-external-validation-report.md)
+- [WESAD adapter 契约](docs/research/wesad-adapter.md)
+- [LSM-1 评估契约](docs/research/lsm1-evaluation-contract.md)
+- [LSM-0 区间方法审查](docs/research/lsm0-method-audit.md)
+- [LSM-0 组均值推断审查](docs/research/lsm0-mean-inference.md)
+- [LSM-0 随机效应候选](docs/research/lsm0-random-effects.md)
+- [研究存储生命周期](docs/research/research-storage-lifecycle.md)
+- [证据 manifest v1](docs/research/evidence-manifest.md)
+- [QoL_Stress 证据 bundle](docs/research/qol-evidence-bundle.md)
+- [LSM-0 预注册草案 v0.1](docs/research/lsm0-preregistration-v0.1.md)
+- [LSM-0 研究计划状态](docs/research/lsm0-program-status.md)
 
 ## 1. 为什么是脑机接口，而不是又一个聊天框
 
@@ -187,7 +207,7 @@ Tacitweave 的方向不是替代语言，而是补上语言之前的入口：**�
 
 截至 `main` 上的 v0.1.4：
 
-- **213** 项 Vitest 单元/集成测试
+- **262** 项 Vitest 单元/集成测试
 - **38** 项 Playwright 浏览器 E2E
 - **8** 项 Rust 桌面测试与 **10** 项 Rust ops 测试
 - 明暗主题 WCAG A/AA（结构 + 对比度）
@@ -341,6 +361,18 @@ pnpm e2e:install            # 首次安装 Chromium
 pnpm e2e                    # Playwright browser E2E
 pnpm sil:test               # 确定性 SIL 故障场景
 pnpm lsm0:precision --replicates 50 --bootstrap 50
+pnpm lsm0:public --in public-data.jsonl --feature heartRateBpm
+pnpm lsm1:synthetic
+pnpm lsm0:method-audit
+pnpm lsm0:mean-audit
+pnpm lsm0:random-effects
+pnpm evidence:verify --manifest <manifest.json> --root <bundle>
+pnpm case:canonical --root <CASE_snippet> --participants 1,2
+pnpm qol:canonical --root <QoL_Stress/data>
+pnpm qol:phase-control --in /tmp/qol.jsonl
+pnpm qol:hrv-check --in <QoL_Stress/data>/ecg.csv
+python3 scripts/qol_hrv_verify.py --in <QoL_Stress/data>/ecg.csv
+python3 scripts/wesad_adapter.py --root <WESAD> --out /tmp/wesad-canonical.jsonl
 reuse lint                  # REUSE/SPDX 合规
 pnpm license:js             # JS 依赖许可检查
 pnpm bci:bridge --origin simulated  # 本机 BCI-3 bridge；真实适配器用 --origin hardware
