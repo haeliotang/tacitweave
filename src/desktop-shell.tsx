@@ -500,7 +500,7 @@ export function DesktopShell() {
   const retractCapture = (captureId: string) => {
     const next = removeCaptureProvenance(captures, captureId)
     setCaptures(next)
-    void saveLocalSnapshot({ motifs, relationships, field: fieldLayout, signals: signalSessions, captures: next, spaces: experienceSpaces })
+    void saveLocalSnapshot({ motifs, relationships, field: fieldLayout, signals: signalSessions, captures: next, symbolicSessions, spaces: experienceSpaces })
   }
 
   const retractSymbolicSession = (id: string) => {
