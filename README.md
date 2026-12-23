@@ -73,6 +73,26 @@ Read the full positioning and literature brief:
 - [LSM-0 protocol v1](docs/research/lsm-0-protocol-v1.md)
 - [Preregistration skeleton](docs/research/preregistration-skeleton.md)
 - [Research capture schema](docs/research/research-capture-schema.md)
+- [LSM-0 Public Data & Construct Validation Program](docs/research/lsm0-public-data-program.md)
+- [Representation contract v0.1](docs/research/representation-contract-v0.1.md)
+- [Construct validity matrix](docs/research/construct-validity-matrix.md)
+- [Public data reanalysis protocol](docs/research/public-data-reanalysis.md)
+- [CASE snippet pipeline evidence](docs/research/case-snippet-reanalysis.md)
+- [CASE evidence bundle](docs/research/case-evidence-bundle.md)
+- [QoL_Stress import check](docs/research/qol-stress-import-check.md)
+- [QoL_Stress phase positive control](docs/research/qol-phase-positive-control.md)
+- [ECG HRV pipeline check](docs/research/ecg-hrv-pipeline.md)
+- [R-peak external validation](docs/research/rpeak-external-validation-report.md)
+- [WESAD adapter contract](docs/research/wesad-adapter.md)
+- [LSM-1 evaluation contract](docs/research/lsm1-evaluation-contract.md)
+- [LSM-0 interval-method audit](docs/research/lsm0-method-audit.md)
+- [LSM-0 group-mean inference audit](docs/research/lsm0-mean-inference.md)
+- [LSM-0 random-effects candidate](docs/research/lsm0-random-effects.md)
+- [Research storage lifecycle](docs/research/research-storage-lifecycle.md)
+- [Evidence manifest v1](docs/research/evidence-manifest.md)
+- [QoL_Stress evidence bundle](docs/research/qol-evidence-bundle.md)
+- [LSM-0 preregistration v0.1 draft](docs/research/lsm0-preregistration-v0.1.md)
+- [LSM-0 program status](docs/research/lsm0-program-status.md)
 
 ## 1. Why BCI, not another chat box
 
@@ -190,7 +210,7 @@ Currently **not** implemented:
 
 As of v0.1.4 on `main`:
 
-- **213** Vitest unit/integration tests
+- **262** Vitest unit/integration tests
 - **38** Playwright browser E2E scenarios
 - **8** Rust desktop tests and **10** Rust ops tests
 - WCAG A/AA structural and contrast checks in light/dark themes
@@ -372,6 +392,18 @@ pnpm e2e:install            # first-time Chromium install
 pnpm e2e                    # Playwright browser E2E
 pnpm sil:test               # deterministic SIL failure scenarios
 pnpm lsm0:precision --replicates 50 --bootstrap 50
+pnpm lsm0:public --in public-data.jsonl --feature heartRateBpm
+pnpm lsm1:synthetic
+pnpm lsm0:method-audit
+pnpm lsm0:mean-audit
+pnpm lsm0:random-effects
+pnpm evidence:verify --manifest <manifest.json> --root <bundle>
+pnpm case:canonical --root <CASE_snippet> --participants 1,2
+pnpm qol:canonical --root <QoL_Stress/data>
+pnpm qol:phase-control --in /tmp/qol.jsonl
+pnpm qol:hrv-check --in <QoL_Stress/data>/ecg.csv
+python3 scripts/qol_hrv_verify.py --in <QoL_Stress/data>/ecg.csv
+python3 scripts/wesad_adapter.py --root <WESAD> --out /tmp/wesad-canonical.jsonl
 reuse lint                  # REUSE/SPDX compliance
 pnpm license:js             # JS dependency license check
 pnpm bci:bridge --origin simulated  # local BCI-3 bridge; real adapters use --origin hardware

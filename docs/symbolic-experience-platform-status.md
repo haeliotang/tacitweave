@@ -10,7 +10,7 @@ SPDX-License-Identifier: CC-BY-4.0
 
 | 方向 | 状态 | 说明 |
 | --- | --- | --- |
-| LSM Research | BLOCKED | 等待真实设备、可靠参考标注与伦理条件；保留失败证据，不增加检测器/模拟器 |
+| LSM Research | BLOCKED | 等待真实设备、可靠参考标注与伦理条件；保留[失败证据](research/rpeak-external-validation-report.md)，不增加检测器/模拟器 |
 | Symbolic Exploration v0.2 | FROZEN | 已合并 `main`（`c412613`）；产品候选基线，不再追加功能 |
 | Symbolic Experience Platform | ACTIVE | v0.2 之后的工作需单独评估与立项 |
 | 实证准备 | 按需 | 设备、研究合作、伦理作为独立工作流 |
