@@ -1,13 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import type { Encounter, SymbolicAgencyEvent } from './encounter'
 import { createInnerCaptureEncounter } from './inner-encounter'
 import { innerPlanFromCapture } from './inner'
 import { SceneView } from './scene-loader'
 import { createMotif, loadMotifs, type MotifEntry } from './motif-journal'
 import { createRevisit, symbolicFromSpaceChanges, type RevisitInput } from './continuity'
-import { SpaceComposer } from './space-composer'
+import type { DetailTab } from './motif-detail'
+import { dateLabel, localizedLabel, WorkspaceHeader } from './shell-parts'
+// Kept in the main stylesheet: loading it with a lazy view would change the cascade order.
+import './continuity.css'
 import { createRelationshipTrigger, loadRelationshipTriggers, type RelationshipInput, type RelationshipTrigger } from './relationship'
 import { createRelationshipRevisit, type RelationshipRevisitInput } from './relationship-continuity'
 import { clearActiveEncryption, clearLocalSnapshot, disableLocalEncryption, enableLocalEncryption, hasEncryptedLocalState, loadLocalSnapshot, recoverEncryptedSnapshot, saveLocalSnapshot, unlockLocalSnapshot } from './local-store'
@@ -25,6 +28,7 @@ import type { CaptureProvenance } from './capture'
 import { addCaptureProvenance, removeCaptureProvenance } from './capture-ledger'
 import { createSymbolicSession, loadSymbolicSessions, removeSymbolicSession, symbolicSessionCapacity, type SymbolicSession } from './symbolic-session'
 
+const MotifDetail = lazy(() => import('./motif-detail').then(module => ({ default: module.MotifDetail })))
 const FieldView = lazy(() => import('./field-view').then(module => ({ default: module.FieldView })))
 const TimelineRail = lazy(() => import('./field-view').then(module => ({ default: module.TimelineRail })))
 const LockScreen = lazy(() => import('./app-lock-view').then(module => ({ default: module.LockScreen })))
@@ -41,7 +45,6 @@ const UpdatePanel = lazy(() => import('./update-panel').then(module => ({ defaul
 const ExplorationView = lazy(() => import('./exploration-view').then(module => ({ default: module.ExplorationView })))
 
 type View = 'field' | 'explore' | 'new' | 'motif' | 'journal' | 'continuity' | 'relationship' | 'settings' | 'research' | 'space'
-type DetailTab = 'overview' | 'body' | 'imagery' | 'relationship'
 
 const navItems: Array<{ id: Exclude<View, 'motif' | 'space' | 'research'>; label: string; icon: string }> = [
   { id: 'field', label: '场域', icon: '◌' },
@@ -51,15 +54,6 @@ const navItems: Array<{ id: Exclude<View, 'motif' | 'space' | 'research'>; label
   { id: 'relationship', label: '关系', icon: '◇' },
   { id: 'settings', label: '设置', icon: '⚙' },
 ]
-
-function dateLabel(iso: string, lang: Language) {
-  return new Date(iso).toLocaleDateString(lang === 'en' ? 'en-US' : 'zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
-}
-
-function localizedLabel(items: ReadonlyArray<{ value: string; label: string; labelEn: string }>, value: string, lang: Language) {
-  const item = items.find(entry => entry.value === value)
-  return lang === 'en' ? item?.labelEn : item?.label
-}
 
 function hostLabel(host: HostInfo | null, db: DbStatus | null, lang: Language) {
   if (!host) return lang === 'en' ? 'Web preview · localStorage' : 'Web 预览 · localStorage'
@@ -72,78 +66,6 @@ function checkItem(label: string, present: boolean, detail?: string) {
     <span className="check-mark">{present ? '✓' : '—'}</span>
     <span><strong>{label}</strong>{detail && <small>{detail}</small>}</span>
   </li>
-}
-
-function WorkspaceHeader({ eyebrow, title, meta, action }: { eyebrow: string; title: string; meta?: string; action?: ReactNode }) {
-  return <header className="workspace-header">
-    <div>
-      <p className="eyebrow">{eyebrow}</p>
-      <h1>{title}</h1>
-      {meta && <p className="workspace-meta">{meta}</p>}
-    </div>
-    {action}
-  </header>
-}
-
-function MotifDetail({ motif, tab, setTab, onEnter, onStart }: { motif: MotifEntry; tab: DetailTab; setTab: (tab: DetailTab) => void; onEnter: () => void; onStart: (encounter: Encounter) => void }) {
-  const { lang, t } = useLanguage()
-  const [composing, setComposing] = useState(false)
-  const voice = motif.signals?.voice
-  return <>
-    <WorkspaceHeader
-      eyebrow={t('片段')}
-      title={motif.name || t('未命名')}
-      meta={`${dateLabel(motif.createdAt, lang)} · ${t('本机保存')} · ${motif.capture.fragments.length} ${t('块意象')}`}
-      action={<div className="actions"><button className="primary-button" onClick={onEnter}>{t('进入空间')}</button><button className="quiet" onClick={() => setComposing(value => !value)}>{composing ? t('关闭自定义') : t('自定义空间')}</button></div>}
-    />
-    {composing && <SpaceComposer capture={motif.capture} motifId={motif.id} initial={motif.symbolic} onStart={onStart} onCancel={() => setComposing(false)} />}
-    {tab === 'overview' && <div className="detail-grid">
-      <section className="paper-card span-2">
-        <p className="card-label">{t('身体线索')}</p>
-        <h2>{localizedLabel(regions, motif.capture.region, lang)} · {localizedLabel(sensations, motif.capture.sensation, lang)}</h2>
-        <p className="muted">{t('强度')} {motif.capture.intensity}/5 · {localizedLabel(breaths, motif.capture.breath, lang)} {t('呼吸')}</p>
-      </section>
-      <section className="paper-card">
-        <p className="card-label">{t('意象碎片')}</p>
-        <p>{motif.capture.fragments.map(id => { const fragment = fragments.find(item => item.id === id); return fragment ? fragment[lang === 'en' ? 'labelEn' : 'label'] : id }).join(' / ')}</p>
-      </section>
-      <section className="paper-card">
-        <p className="card-label">{t('可选声音摘要')}</p>
-        <p>{voice ? `${t('音量均值')} ${voice.rmsMean.toFixed(3)} · ${t('停顿比例')} ${voice.pauseRatio.toFixed(2)}` : t('这次没有声音摘要')}</p>
-      </section>
-      {motif.symbolic && <section className="paper-card">
-        <p className="card-label">{t('空间形式')}</p>
-        <p>{motif.symbolic.motifs.join(' / ')} · {motif.symbolic.figure}</p>
-        <p className="muted">{t('由捕获生成，仅用于本机回看与研究导出；不是解释。')}</p>
-      </section>}
-      <section className="paper-card span-2">
-        <p className="card-label">{t('可以做什么')}</p>
-        <p className="muted">{t('进入一段 75 秒象征空间；系统不解释这个片段，也不替它命名。离开随时可用。')}</p>
-      </section>
-    </div>}
-    {tab === 'body' && <section className="paper-card">
-      <p className="card-label">{t('身体线索')}</p>
-      <div className="detail-rows">
-        <div><span>{t('位置')}</span><strong>{localizedLabel(regions, motif.capture.region, lang)}</strong></div>
-        <div><span>{t('感觉')}</span><strong>{localizedLabel(sensations, motif.capture.sensation, lang)}</strong></div>
-        <div><span>{t('强度')}</span><strong>{motif.capture.intensity} / 5</strong></div>
-        <div><span>{t('呼吸')}</span><strong>{localizedLabel(breaths, motif.capture.breath, lang)}</strong></div>
-        {motif.capture.certainty && <div><span>{t('确定程度')}</span><strong>{motif.capture.certainty === 'clear' ? t('比较确定') : motif.capture.certainty === 'mixed' ? t('有些矛盾') : t('说不清')}</strong></div>}
-      </div>
-    </section>}
-    {tab === 'imagery' && <section className="paper-card">
-      <p className="card-label">{t('意象碎片')}</p>
-      <div className="imagery-list">{motif.capture.fragments.map(id => {
-        const fragment = fragments.find(item => item.id === id)
-        return <div className="imagery-tile" key={id}><span className={`imagery-swatch palette-${fragment?.palette}`} /><span>{fragment ? fragment[lang === 'en' ? 'labelEn' : 'label'] : id}</span></div>
-      })}</div>
-    </section>}
-    {tab === 'relationship' && <section className="paper-card">
-      <p className="card-label">{t('关系')}</p>
-      <p>{t('关系瞬间单独保存在「关系瞬间」里；这里不推断它们与当前片段的因果关系。')}</p>
-      <p className="muted">{t('这是有意的边界：并列可以，解释不行。')}</p>
-    </section>}
-  </>
 }
 
 function ContextPanel({ motif, encounter, onEnter, onBack, onDetail }: { motif: MotifEntry | null; encounter: Encounter | null; onEnter: () => void; onBack: () => void; onDetail: () => void }) {
@@ -605,7 +527,7 @@ export function DesktopShell() {
                 {view === 'new' && (textMode
                   ? <div className="capture-wrap"><Suspense fallback={null}><InnerEntry onStart={start} /></Suspense></div>
                   : <div className="capture-wrap"><Suspense fallback={null}><SomaticEntry onStart={start} onRemember={remember} /></Suspense></div>)}
-                {view === 'motif' && selected && <MotifDetail motif={selected} tab={detailTab} setTab={setDetailTab} onEnter={enterSelected} onStart={start} />}
+                {view === 'motif' && selected && <Suspense fallback={null}><MotifDetail motif={selected} tab={detailTab} setTab={setDetailTab} onEnter={enterSelected} onStart={start} /></Suspense>}
                 {view === 'motif' && !selected && <div className="empty-state"><h2>{t('这个片段不在了')}</h2><p>{t('它可能已被删除。可以从左侧新建一个片段。')}</p><button className="primary-button" onClick={openNew}>新建片段</button></div>}
               </>}
               {view === 'explore' && <>

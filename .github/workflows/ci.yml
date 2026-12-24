@@ -31,7 +31,7 @@ jobs:
       - run: pnpm build
         env:
           VITE_SOURCE_COMMIT: ${{ github.sha }}
-
+      - run: pnpm check:symbolic-path
 
   licenses:
     runs-on: ubuntu-24.04

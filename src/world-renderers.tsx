@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { lazy } from 'react'
 import { CapturedRenderer, validateCaptured } from './captured-renderer'
-import { SymbolicRenderer, validateSymbolic } from './symbolic-renderer'
+import { validateSymbolic } from './symbolic-validation'
 import { worldRenderers, type WorldRendererProps } from './world-renderer'
+
+// Only loaded when a space opens; SceneView supplies the Suspense and error boundaries.
+const SymbolicRenderer = lazy(() => import('./symbolic-renderer').then(module => ({ default: module.SymbolicRenderer })))
 
 worldRenderers.register({
   kind: 'genie4',

@@ -7,11 +7,14 @@ import { demoInnerEncounter } from './inner-encounter'
 import { WorldRendererRegistry, worldRenderers } from './world-renderer'
 import './world-renderers'
 
+// Renderers may be plain components or React.lazy wrappers.
+const isComponent = (value: unknown) => typeof value === 'function' || (value as { $$typeof?: symbol } | undefined)?.$$typeof === Symbol.for('react.lazy')
+
 describe('world renderer registry', () => {
   it('resolves episodes without a renderer field to symbolic', () => {
     const renderer = worldRenderers.resolve(undefined)
     expect(renderer).toMatchObject({ kind: 'symbolic', status: 'available' })
-    expect(renderer?.Component).toBeTypeOf('function')
+    expect(isComponent(renderer?.Component)).toBe(true)
   })
 
   it('reserves Genie 4 without calling an API and explains why', () => {
@@ -36,7 +39,7 @@ describe('world renderer registry', () => {
     const symbolic = worldRenderers.get('symbolic')!
     expect(symbolic).toMatchObject({ kind: 'symbolic', status: 'available', capabilities: { interactive: true, nativeAudio: false, capture: false } })
     expect(symbolic.validate!(demoInnerEncounter())).toBeUndefined()
-    expect(symbolic.Component).toBeTypeOf('function')
+    expect(isComponent(symbolic.Component)).toBe(true)
   })
 
   it('does not fall back for an unavailable or unknown kind', () => {
@@ -51,7 +54,7 @@ describe('world renderer registry', () => {
       expect(typeof renderer.capabilities.nativeAudio).toBe('boolean')
       expect(typeof renderer.capabilities.capture).toBe('boolean')
       if (renderer.status === 'available') {
-        expect(renderer.Component).toBeTypeOf('function')
+        expect(isComponent(renderer.Component)).toBe(true)
         expect(renderer.validate).toBeTypeOf('function')
       } else {
         expect(renderer.reason?.length).toBeGreaterThan(0)
