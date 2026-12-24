@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest'
 import { demoInnerEncounter, demoInnerSpaceEncounter } from './inner-encounter'
-import { symbolicPhase, validateSymbolic } from './symbolic-renderer'
+import { symbolicPhase } from './symbolic-renderer'
+import { validateSymbolic } from './symbolic-validation'
 
 describe('symbolic renderer', () => {
   it('requires a supported inner plan and a positive duration', () => {

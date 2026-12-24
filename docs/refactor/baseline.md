@@ -45,7 +45,7 @@ SPDX-License-Identifier: CC-BY-4.0
 
 测量脚本：[`scripts/measure-baseline.ts`](../../scripts/measure-baseline.ts)。
 
-路径守卫：`pnpm check:symbolic-path` 检查 scene 分包未预加载、主入口不超过 320,000 字节；当前通过。
+路径守卫：`pnpm check:symbolic-path` 检查 scene 分包未预加载、主入口（含 `index.html` 预加载的脚本）不超过 320,000 字节；CI 在每次构建后运行。2026-12-24 实测 305,193 字节；英文界面启动时另加载 29 KB 的 `i18n-en` 词典，不计入该预算。
 
 ## 浏览器基线（本地 headless，2026-11-01）
 
