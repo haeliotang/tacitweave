@@ -114,3 +114,24 @@ test('exports an LSM-0 fixture from local motifs', async ({ page }) => {
   expect(records).toHaveLength(2)
   expect(records[0]).toMatchObject({ version: 'lsm0-session-v1', participantId: 'P01' })
 })
+
+test('retracting a capture keeps symbolic session history', async ({ page }) => {
+  const capture = {
+    version: 'capture-v1', captureId: 'capture-e2e', rendererKind: 'captured', mimeType: 'video/mp4',
+    durationSec: 75, sha256: 'a'.repeat(64), synthId: false, createdAt: '2026-11-04T00:00:00.000Z',
+  }
+  const session = {
+    version: 'symbolic-session-v1', id: 'session-e2e', createdAt: '2026-11-04T00:00:00.000Z', encounterId: 'encounter-e2e',
+    format: 'encounter', durationSec: 75, completed: false, leftEarly: true, agency: [{ atSec: 3, action: 'leave' }],
+  }
+  await page.addInitScript(([captures, sessions]) => {
+    localStorage.setItem('tacitweave.captures.v1', captures)
+    localStorage.setItem('tacitweave.symbolic-sessions.v1', sessions)
+  }, [JSON.stringify([capture]), JSON.stringify([session])])
+  await page.goto('/')
+  await page.getByRole('button', { name: /Settings$/ }).click()
+  await page.locator('.capture-list').getByRole('button', { name: 'Retract' }).click()
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('tacitweave.captures.v1'))).toBe('[]')
+  const stored = await page.evaluate(() => localStorage.getItem('tacitweave.symbolic-sessions.v1'))
+  expect(JSON.parse(stored ?? '[]')).toEqual([session])
+})

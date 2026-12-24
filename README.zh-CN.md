@@ -30,7 +30,7 @@ SPDX-License-Identifier: CC-BY-4.0
 
 ## 下载
 
-最新公开 tag 为 [v0.1.4](https://github.com/haeliotang/tacitweave/releases/tag/v0.1.4)，是 Tacitweave 首个按 AGPL-3.0-or-later 分层许可发布的版本。提供未签名的 Linux/Windows 构建；macOS 签名仍待完成。已归档的 [v0.1.1 Release](https://github.com/haeliotang/tacitweave/releases/tag/v0.1.1) 仍是下载资产最完整的版本。
+最新公开 tag 为 [v0.1.5](https://github.com/haeliotang/tacitweave/releases/tag/v0.1.5)，新增象征连续性与象征探索（[发布说明](docs/release-notes/v0.1.5.md)）。提供未签名的 Linux/Windows 构建；macOS 签名仍待完成。已归档的 [v0.1.1 Release](https://github.com/haeliotang/tacitweave/releases/tag/v0.1.1) 仍是下载资产最完整的版本。
 
 已归档 v0.1.1 资产（旧名）：
 
@@ -39,7 +39,7 @@ SPDX-License-Identifier: CC-BY-4.0
 - Linux x86_64：`Familiweave_0.1.1_amd64.AppImage` / `.deb`
 - `SHA256SUMS.txt` 校验所有产物
 
-> v0.1.4 是仅 Linux/Windows 的 **未签名** AGPL-3.0-or-later tag 构建，本版本尚无 macOS 资产。v0.1.1 归档早于 storage v2、BCI 容错、关系拓扑与 LSM-0 工作。研究原型，不用于临床。
+> v0.1.5 是仅 Linux/Windows 的 **未签名** AGPL-3.0-or-later tag 构建，本版本尚无 macOS 资产。v0.1.1 归档早于 storage v2、BCI 容错、关系拓扑与 LSM-0 工作。研究原型，不用于临床。
 
 
 Tacitweave 由 **Inceptless** 发起，是一个关于**前语言经验与可选本地 BCI 信号**的公开研究项目。
@@ -180,7 +180,7 @@ Tacitweave 的方向不是替代语言，而是补上语言之前的入口：**�
 | 桌面外壳 | Tauri 2 + Rust；SQLite 持久化；app data 文件 API 边界（不是 OS 沙箱） |
 | 主题 | 明 / 暗主题切换 |
 | 应用锁 | 本机 PIN + AES-GCM 加密快照；可配置无操作自动锁定；5 次错误 PIN 锁定 30 秒；不是系统锁屏 |
-| 跨平台 | v0.1.4 Linux AppImage/DEB 与 Windows NSIS，未签名；macOS 签名版待完成 |
+| 跨平台 | v0.1.5 Linux AppImage/DEB 与 Windows NSIS，未签名；macOS 签名版待完成 |
 | 双语 | 中文 / English 界面切换 |
 | 数据 | 本机 SQLite 或浏览器 localStorage；明文/加密备份导出、导入、删除；记录出处与信号摘要。删除包含旧 key、local-files 与旧 app data 目录；SQLite 使用 secure_delete + VACUUM（不是整盘取证级擦除保证） |
 | 更新检查 | 点击后检查 GitHub Releases；不自动下载 |
@@ -205,14 +205,14 @@ Tacitweave 的方向不是替代语言，而是补上语言之前的入口：**�
 
 ### 3.1 工程状态
 
-截至 `main` 上的 v0.1.4：
+截至 `main` 上的 v0.1.5：
 
 - **262** 项 Vitest 单元/集成测试
-- **38** 项 Playwright 浏览器 E2E
+- **39** 项 Playwright 浏览器 E2E
 - **8** 项 Rust 桌面测试与 **10** 项 Rust ops 测试
 - 明暗主题 WCAG A/AA（结构 + 对比度）
 - 主 JS 约 **346 KB**，重组件 lazy load
-- v0.1.4 Release：**未签名**的 Linux AppImage/DEB 与 Windows NSIS；尚无 macOS 资产
+- v0.1.5 Release：**未签名**的 Linux AppImage/DEB 与 Windows NSIS；尚无 macOS 资产
 - CI：Symbolic space、Rust operational、Browser E2E 与 License checks
 
 项目仍是研究原型，不声称临床或真实 BCI 硬件能力。
@@ -288,7 +288,7 @@ Tacitweave 从更早一步开始：
 
 | Gate | 问题 | 当前状态 |
 | --- | --- | --- |
-| Gate 1 | 应用能否可信地安装、使用、退出、删除？ | v0.1.4 已按 AGPL 发布；签名/平台 QA 仍未完成 |
+| Gate 1 | 应用能否可信地安装、使用、退出、删除？ | v0.1.5 已按 AGPL 发布；签名/平台 QA 仍未完成 |
 | Gate 2A | 真实设备管线能否保持时间、身份、缺口与恢复？ | SIL 与 bridge 测试已有；真实设备 HIL 未做 |
 | Gate 2B | 传感器特征与提取是否可靠？ | 尚无真实测量可靠性证据 |
 | Gate 3A | 预注册先导是否显示超过对照的个体内关联？ | 只有协议、预注册骨架与工具；尚无伦理批准或参与者 |
@@ -406,7 +406,7 @@ pnpm tauri:build --bundles nsis           # Windows
 ```
 
 GitHub Actions 的 `Desktop builds` workflow 会为 release tag 构建 Windows NSIS 与
-Linux AppImage/DEB。v0.1.4 资产**未签名**，且没有 macOS 资产；Developer ID
+Linux AppImage/DEB。v0.1.5 资产**未签名**，且没有 macOS 资产；Developer ID
 签名/公证仍未完成。不要把未签名本地构建写成已签名或已公证。
 
 ## 数据与研究文档
@@ -451,7 +451,7 @@ Linux AppImage/DEB。v0.1.4 资产**未签名**，且没有 macOS 资产；Devel
 
 ## 10. 路线图
 
-- **现在**：v0.1.4 是首个按分层 AGPL 发布的版本。本机象征仪器、Tauri 外壳、SQLite 生命周期、BCI-3 本机桥接、SIL/研究工具以及许可/CLA 门禁已经就位。
+- **现在**：v0.1.5 在始于 v0.1.4 的分层 AGPL 版本线上加入了连续性与已冻结的 v0.2 探索空间。本机象征仪器、Tauri 外壳、SQLite 生命周期、BCI-3 本机桥接、SIL/研究工具以及许可/CLA 门禁已经就位。
 - **下一步工程**：完成 Gate 1 的平台/签名工作；运行非人体 Gate 2A 台架（Cyton/BrainFlow 或等价设备），补齐时钟、来源、恢复与身份证据。不采集人体数据。
 - **下一步研究**：Gate 2B 通过后才冻结测量协议；取得伦理批准并预注册 Gate 3A，用保留时间结构的对照检验个体内关联。
 - **复现**：先导研究完成后，在独立样本中执行 Gate 3B，并明确泛化边界。

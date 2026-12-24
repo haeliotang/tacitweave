@@ -9,14 +9,13 @@ SPDX-License-Identifier: CC-BY-4.0
 本节为准；下方“改名交接”是 2026-11-06/07 的历史记录，其中的版本、测试数与待办已过时。
 
 - 产品：Symbolic Continuity v0.1（PR 1）与 Symbolic Exploration v0.2（PR 2）已合并 `main`；v0.2 **FROZEN**，不再追加功能。
-- 发布：最新 Release 为 v0.1.4（未签名 Linux/Windows，无 macOS 资产）；Continuity 与 Exploration 尚未进入任何 Release。
+- 发布：v0.1.5 已完成版本准备（含 Continuity 与 Exploration，未签名 Linux/Windows，无 macOS 资产）；是否已打 tag / 发布以 GitHub Releases 为准。
 - 研究：LSM **BLOCKED**。`research/lsm0-public-data-v0.1` 的公开数据工具与证据随本次更新合入；合入不代表解除任何 Gate。
 - 负面结果：两套 R-peak 检测器均未通过冻结的外部验证标准，HRV 排除出主要分析，不再增加检测器或调参。
-- 验证（合并后本机）：Vitest 262 passed；Python 研究脚本测试、SIL、生产构建通过。Playwright 38 项以 CI 为准。
+- 验证（合并后本机）：Vitest 262 passed；Python 研究脚本测试、SIL、生产构建通过。Playwright 39 项通过。
 
 ### 待决定 / 待外部输入
 
-- 是否把 Continuity + Exploration v0.2 发布为新的未签名版本
 - “空间表达能力与可用性评估”是否单独立项
 - Apple 公证凭据与 Windows Authenticode 证书
 - 真实设备选型（Gate 2A）与伦理/研究合作方

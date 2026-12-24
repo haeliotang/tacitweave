@@ -30,7 +30,7 @@ SPDX-License-Identifier: CC-BY-4.0
 
 ## Download
 
-The latest public tag is [v0.1.4](https://github.com/haeliotang/tacitweave/releases/tag/v0.1.4), the first Tacitweave release under the layered AGPL-3.0-or-later license. It provides unsigned Linux and Windows builds; macOS signing is still pending. The archived [v0.1.1 release](https://github.com/haeliotang/tacitweave/releases/tag/v0.1.1) remains the most complete downloadable archive.
+The latest public tag is [v0.1.5](https://github.com/haeliotang/tacitweave/releases/tag/v0.1.5), which adds Symbolic Continuity and Symbolic Exploration ([release notes](docs/release-notes/v0.1.5.md)). It provides unsigned Linux and Windows builds; macOS signing is still pending. The archived [v0.1.1 release](https://github.com/haeliotang/tacitweave/releases/tag/v0.1.1) remains the most complete downloadable archive.
 
 Archived v0.1.1 assets (former name):
 
@@ -39,7 +39,7 @@ Archived v0.1.1 assets (former name):
 - Linux x86_64: `Familiweave_0.1.1_amd64.AppImage` / `.deb`
 - `SHA256SUMS.txt` for every artifact
 
-> v0.1.4 is a Linux/Windows **unsigned** AGPL-3.0-or-later tag build. There is no macOS asset in this release yet. The v0.1.1 archive predates the storage-v2, BCI resilience, topology and LSM-0 work. Research prototype, not for clinical use.
+> v0.1.5 is a Linux/Windows **unsigned** AGPL-3.0-or-later tag build. There is no macOS asset in this release yet. The v0.1.1 archive predates the storage-v2, BCI resilience, topology and LSM-0 work. Research prototype, not for clinical use.
 
 Tacitweave is a public research project initiated by **Inceptless** about pre-verbal experience and optional local BCI signals.
 
@@ -183,7 +183,7 @@ See [BCI open-source landscape](docs/vision/bci-open-source-landscape.md),
 | Desktop shell | Tauri 2 + Rust; SQLite; app-data-only file API (not an OS sandbox) |
 | Theme | Light / dark theme |
 | App lock | Local PIN + AES-GCM encrypted snapshot; configurable idle auto-lock, 5-attempt/30s PIN lockout; not system lock |
-| Cross-platform | v0.1.4 Linux AppImage/DEB and Windows NSIS, unsigned; macOS signed build pending |
+| Cross-platform | v0.1.5 Linux AppImage/DEB and Windows NSIS, unsigned; macOS signed build pending |
 | Bilingual | Chinese / English UI switch |
 | Data | Local SQLite or browser localStorage; plaintext/encrypted backup export, import, delete; record provenance and signal-session summaries. Deletion includes legacy keys, local-files and old app-data dirs; SQLite uses secure_delete + VACUUM (not a forensic full-disk guarantee) |
 | Update check | Explicit GitHub Releases check; no auto-download |
@@ -208,14 +208,14 @@ Currently **not** implemented:
 
 ### 3.1 Engineering status
 
-As of v0.1.4 on `main`:
+As of v0.1.5 on `main`:
 
 - **262** Vitest unit/integration tests
-- **38** Playwright browser E2E scenarios
+- **39** Playwright browser E2E scenarios
 - **8** Rust desktop tests and **10** Rust ops tests
 - WCAG A/AA structural and contrast checks in light/dark themes
 - main JS bundle about **346 KB**, with heavy views lazy-loaded
-- v0.1.4 release: **unsigned** Linux AppImage/DEB + Windows NSIS; no macOS asset yet
+- v0.1.5 release: **unsigned** Linux AppImage/DEB + Windows NSIS; no macOS asset yet
 - CI: Symbolic space, Rust operational, Browser E2E and License checks
 
 The project remains a research prototype; no clinical or real-BCI-hardware claim is made.
@@ -309,7 +309,7 @@ pre-verbal psychological structure.
 
 | Gate | Question | Current status |
 | --- | --- | --- |
-| Gate 1 | Can the app be installed, used, exited and deleted credibly? | v0.1.4 released under AGPL; signing/platform QA still incomplete |
+| Gate 1 | Can the app be installed, used, exited and deleted credibly? | v0.1.5 released under AGPL; signing/platform QA still incomplete |
 | Gate 2A | Does a real device pipeline preserve time, identity, gaps and recovery? | SIL and bridge tests exist; real-device HIL not done |
 | Gate 2B | Are sensor features and extraction reliable? | No real measurement-reliability evidence |
 | Gate 3A | Does a preregistered pilot show within-person association beyond controls? | Protocol, preregistration skeleton and tooling only; no ethics approval or participants |
@@ -437,7 +437,7 @@ pnpm tauri:build --bundles nsis           # Windows
 ```
 
 The GitHub Actions `Desktop builds` workflow produces Windows NSIS and Linux
-AppImage/DEB assets for a release tag. The v0.1.4 release is **unsigned** and
+AppImage/DEB assets for a release tag. The v0.1.5 release is **unsigned** and
 has no macOS asset; Developer ID signing/notarization remains pending. Do not
 describe an unsigned local build as signed or notarized.
 
@@ -483,7 +483,8 @@ describe an unsigned local build as signed or notarized.
 
 ## 10. Roadmap
 
-- **Now**: v0.1.4 is the first AGPL-layered release. The local symbolic
+- **Now**: v0.1.5 adds continuity and the frozen v0.2 exploration space to
+  the AGPL-layered line that began with v0.1.4. The local symbolic
   instrument, Tauri shell, SQLite lifecycle, BCI-3 local bridge, SIL/research
   tooling and licensing/CLA gates are in place.
 - **Next engineering**: complete Gate 1 platform/signing work; run the
