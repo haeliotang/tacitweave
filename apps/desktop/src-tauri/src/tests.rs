@@ -1190,6 +1190,11 @@ fn a_failed_vacuum_never_names_the_current_database_as_a_leftover() {
             .any(|row| row.contains("pending_cleanup"))
     };
     assert!(is_pending());
+    let state = store.load().unwrap();
+    assert_eq!(
+        (state.mode, state.remnants, state.leftovers),
+        (Mode::Empty, Remnants::Traces, vec![])
+    );
     drop(store);
     let state = sandbox.store().load().unwrap();
     assert_eq!((state.mode, state.remnants), (Mode::Empty, Remnants::None));
@@ -1645,6 +1650,38 @@ fn a_second_instance_names_the_same_leftovers() {
     fs::set_permissions(sandbox.legacy(), fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(result.leftovers.len(), 1);
     assert_eq!(state.leftovers, result.leftovers);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_old_database_is_kept_when_the_vault_it_was_compared_with_is_discarded() {
+    use std::os::unix::fs::PermissionsExt;
+    // The next vault, whether a v0.1.5 copy is in the way, and what must happen.
+    for (vault, conflict, is_kept) in [
+        ("w", true, true),
+        ("v", true, true),
+        ("w", false, true),
+        ("v", false, false),
+    ] {
+        let sandbox = Sandbox::new();
+        write_legacy(&sandbox);
+        let old = sandbox.legacy().join("familiweave.db");
+        let store = sandbox.store();
+        store.load().unwrap();
+        fs::set_permissions(sandbox.legacy(), fs::Permissions::from_mode(0o500)).unwrap();
+        let result = store.commit_vault(1, &envelope("v", 1, 1), false).unwrap();
+        fs::set_permissions(sandbox.legacy(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(result.leftovers.len(), 1);
+        if conflict {
+            put(&sandbox.raw(), "encrypted", LEGACY);
+        }
+        let result = store
+            .commit_vault(2, &envelope(vault, 1, 2), conflict)
+            .unwrap();
+        assert_eq!(old.exists(), is_kept, "{vault} {conflict}");
+        assert_eq!(result.unimported.len(), usize::from(is_kept));
+        assert_eq!(result.leftovers, Vec::<String>::new());
+    }
 }
 
 #[test]

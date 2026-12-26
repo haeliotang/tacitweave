@@ -10,6 +10,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, Transactio
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Mutex, MutexGuard},
     time::Duration,
@@ -524,10 +525,20 @@ fn commit_vault(
     {
         return Err("revision_rollback".into());
     }
-    if stored.envelope.is_none() {
+    match &stored.envelope {
         // Against the rows that this vault replaces, not those of the last start.
-        let covered = legacy::covered(&transaction, &databases)?;
-        legacy::write_verified(&transaction, &covered)?;
+        None => {
+            let covered = legacy::covered(&transaction, &databases)?;
+            legacy::write_verified(&transaction, &covered)?;
+        }
+        // Another vault, or one side of a conflict: the records that the old
+        // databases were compared with may be the ones discarded here.
+        Some(current)
+            if current.vault_id != next.vault_id || stored.has_plaintext || stored.has_legacy =>
+        {
+            legacy::write_verified(&transaction, &BTreeMap::new())?;
+        }
+        Some(_) => {}
     }
     if stored.envelope.is_none() || stored.has_plaintext || stored.has_legacy {
         set_meta(&transaction, PENDING_CLEANUP, "vacuum")?;
@@ -622,19 +633,19 @@ fn refresh(opened: &mut Opened, locations: &Locations) -> Result<(), String> {
             .connection
             .unchecked_transaction()
             .map_err(db_error)?;
-        let step = match read_vault(&transaction)? {
-            (_, Some(_)) => pending_step(&transaction)?,
-            _ => None,
-        };
-        Ok((legacy::verified(&transaction, &databases)?, step))
+        let (_, envelope) = read_vault(&transaction)?;
+        let verified = legacy::verified(&transaction, &databases)?;
+        Ok((verified, pending_step(&transaction)?, envelope.is_some()))
     };
     match look() {
-        Ok((verified, step)) => {
+        Ok((verified, step, has_vault)) => {
             let survey = legacy::survey(&verified, locations, &databases);
             opened.unimported = describe_all(&survey.kept);
-            opened.leftovers = match step {
-                Some(_) => files::still_there(&survey.deletable),
-                None => Vec::new(),
+            // Without a vault the old copies are not in the way.
+            opened.leftovers = if has_vault && step.is_some() {
+                files::still_there(&survey.deletable)
+            } else {
+                Vec::new()
             };
             opened.remnants = match step.as_deref() {
                 Some("vacuum") => Remnants::Traces,

@@ -8,7 +8,7 @@ use crate::{
     storage::{db_error, immediate, is_empty_collection, read_vault, set_meta},
 };
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, ToSql,
+    Connection, OpenFlags, OptionalExtension, ToSql, Transaction, TransactionBehavior,
     types::{ToSqlOutput, Type, ValueRef},
 };
 use serde_json::Value;
@@ -291,7 +291,10 @@ pub fn verified(connection: &Connection, databases: &[Database]) -> Result<Verif
 /// A database that is put back later must be compared again, so its mark goes
 /// with its files.
 pub fn forget_deleted(connection: &Connection) -> Result<(), String> {
-    let mut verified = read_verified(connection)?;
+    // Locked, so that a mark which another instance replaces is not written back.
+    let transaction =
+        Transaction::new_unchecked(connection, TransactionBehavior::Immediate).map_err(db_error)?;
+    let mut verified = read_verified(&transaction)?;
     let before = verified.len();
     verified.retain(|path, _| {
         files::database_files(Path::new(path))
@@ -301,7 +304,8 @@ pub fn forget_deleted(connection: &Connection) -> Result<(), String> {
     if verified.len() == before {
         return Ok(());
     }
-    write_verified(connection, &verified)
+    write_verified(&transaction, &verified)?;
+    transaction.commit().map_err(db_error)
 }
 
 pub struct Survey {
