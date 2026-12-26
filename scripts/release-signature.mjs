@@ -252,12 +252,15 @@ export function privateKeyDirectory(path) {
     if (existsSync(join(current, '.git'))) fail(`refusing to write private keys inside a Git repository: ${current}`)
     if (dirname(current) === current) break
   }
-  mkdirSync(target, { recursive: true, mode: 0o700 })
-  return realpathSync(target)
+  return target
 }
 
-export function generateKeys(path, { epoch, passphrase }) {
-  const directory = privateKeyDirectory(path)
+export function generateKeys(path, { epoch, passphrase, allowUnencrypted = false }) {
+  const target = privateKeyDirectory(path)
+  if (passphrase === undefined && !allowUnencrypted) fail('refusing to write unencrypted private keys; use --passphrase-stdin (or --allow-unencrypted for test keys)', 'usage')
+  if (passphrase !== undefined && allowUnencrypted) fail('choose --passphrase-stdin or --allow-unencrypted', 'usage')
+  mkdirSync(target, { recursive: true, mode: 0o700 })
+  const directory = realpathSync(target)
   const encryption = passphrase === undefined ? {} : { cipher: 'aes-256-cbc', passphrase }
   const keys = (epoch === undefined ? [rootAlgorithm] : requiredAlgorithms).map(algorithm => {
     const { privateKey } = generateKeyPairSync(keyTypes[algorithm])
@@ -283,7 +286,7 @@ function loadPrivateKey(path, algorithm, passphrase) {
 const usage = `Usage: node scripts/release-signature.mjs <command>
 
   status         [--trust FILE]
-  keygen         --out DIR (--epoch N | --recovery-root) [--passphrase-stdin]
+  keygen         --out DIR (--epoch N | --recovery-root) (--passphrase-stdin | --allow-unencrypted)
   authorize-keys --root-key FILE --action introduce|retire|revoke --epoch N [--public FILE] [--trust FILE] [--passphrase-stdin]
   manifest DIR   --version X.Y.Z --commit SHA [--trust FILE]
   sign DIR       --keys DIR --epoch N [--trust FILE] [--passphrase-stdin]
@@ -297,7 +300,7 @@ function main(argv) {
   const flag = { type: 'boolean' }
   const { values, positionals: [command, directory] } = parseArgs({ args: argv, allowPositionals: true, options: {
     trust: { ...string, default: defaultTrust }, out: string, epoch: string, keys: string, public: string, action: string, version: string, commit: string,
-    'root-key': string, 'min-sequence': string, 'recovery-root': flag, 'passphrase-stdin': flag, 'allow-retired': flag, help: flag,
+    'root-key': string, 'min-sequence': string, 'recovery-root': flag, 'passphrase-stdin': flag, 'allow-retired': flag, 'allow-unencrypted': flag, help: flag,
   } })
   if (values.help || !command) { console.log(usage); return }
   const need = (...names) => { for (const name of names) if (!values[name]) fail(`--${name} is required`, 'usage') }
@@ -319,9 +322,9 @@ function main(argv) {
   } else if (command === 'keygen') {
     need('out')
     if ((values.epoch !== undefined) === Boolean(values['recovery-root'])) fail('choose --epoch N or --recovery-root', 'usage')
-    const result = generateKeys(values.out, { epoch: values.epoch !== undefined ? number('epoch') : undefined, passphrase: passphrase() })
+    const result = generateKeys(values.out, { epoch: values.epoch !== undefined ? number('epoch') : undefined, passphrase: passphrase(), allowUnencrypted: values['allow-unencrypted'] })
     console.log(`private keys are in ${result.directory}; keep them offline\npublic keys: ${result.publicFile}`)
-    if (!values['passphrase-stdin']) console.log('warning: the private keys are not encrypted (use --passphrase-stdin)')
+    if (!values['passphrase-stdin']) console.log('warning: the private keys are not encrypted; anyone who can read these files can sign as the publisher')
   } else if (command === 'authorize-keys') {
     need('root-key', 'action', 'epoch')
     if (values.action === 'introduce') need('public')

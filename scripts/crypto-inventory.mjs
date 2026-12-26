@@ -35,6 +35,28 @@ const allowedNames = {
   'rust/crates/tacitweave-ops/src/capture.rs': ['sha2'],
 }
 export const primitiveFiles = Object.keys(allowedNames)
+/**
+ * The inventory components behind every allowed name; none for modules, key
+ * formats and key uses. A name that is missing here is reported.
+ */
+const assetsOf = {
+  ...Object.fromEntries(['node:crypto', 'src/crypto/provider', 'raw', 'der', 'spki', 'jwk', 'OKP', 'encrypt', 'decrypt', 'deriveBits', 'deriveKey', 'sign'].map(name => [name, []])),
+  'AES-GCM': ['alg/aes-256-gcm'],
+  'aes-256-gcm': ['alg/aes-256-gcm'],
+  // Node.js derives the key of an encrypted PEM file with PBKDF2 and 2048 iterations.
+  'aes-256-cbc': ['alg/aes-256-cbc', 'alg/pbkdf2-hmac-sha-256-2048'],
+  PBKDF2: ['alg/pbkdf2-hmac-sha-256'],
+  '@noble/hashes/argon2.js': ['alg/argon2id'],
+  argon2id: ['alg/argon2id'],
+  HKDF: ['alg/hkdf-sha-256'],
+  HMAC: ['alg/hmac-sha-256'],
+  'SHA-256': ['alg/sha-256'],
+  sha256: ['alg/sha-256'],
+  sha2: ['alg/sha-256'],
+  blake2b512: ['alg/blake2b-512'],
+  Ed25519: ['alg/ed25519'],
+  ed25519: ['alg/ed25519'],
+}
 const publicModules = ['src/crypto/index', 'src/crypto', 'src/crypto/bridge-auth']
 const lockFiles = ['pnpm-lock.yaml', 'rust/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock']
 // These two contain the forbidden names themselves.
@@ -218,6 +240,13 @@ export function checkInventory(files, inventory) {
   const listed = [...new Set(tacitweave.usages.flatMap(usage => usage.locations))]
   for (const path of difference(callers, listed)) problems.push(`${path}: uses crypto but no inventory usage lists it`)
   for (const path of listed) if (files[path] === undefined) problems.push(`inventory usage names a missing file: ${path}`)
+  for (const path of listed.filter(name => files[name] !== undefined)) {
+    const assets = tacitweave.usages.filter(usage => usage.locations.includes(path)).flatMap(usage => usage.assets)
+    for (const name of allowedNames[path] ?? []) {
+      if (!assetsOf[name]) problems.push(`${path}: allowed name ${name} is not mapped to inventory components`)
+      else for (const asset of difference(assetsOf[name], assets)) problems.push(`${path}: may use ${name}, but no inventory usage there lists ${asset}`)
+    }
+  }
   const references = cbom.components.map(component => component['bom-ref'])
   for (const usage of tacitweave.usages) for (const reference of difference(usage.assets, references)) problems.push(`inventory usage ${usage.id} names an unknown asset: ${reference}`)
 

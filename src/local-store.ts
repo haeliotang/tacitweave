@@ -4,7 +4,7 @@ import { AttemptLimiter, lockoutStorageKey } from './app-lock'
 import type { cryptoPolicy, EnvelopeSession, Secret } from './crypto'
 import { hostBackend, isTauriRuntime } from './host'
 import { addedIds, canonicalJson, completeSnapshot, mergeAdded, readSnapshot, snapshotContains, snapshotHasData, storedSnapshot, unreadableChange, type FullSnapshot } from './local-dataset'
-import { webBackend, webStateKey, type CommitOptions, type CommitResult, type StateBackend, type StoredState } from './state-backend'
+import { webBackend, webStateKey, type CommitOptions, type CommitResult, type Residue, type StateBackend, type StoredState } from './state-backend'
 import { rawOldWebState, readOldWebState, removeOldWebState, type StorageLike } from './storage-migration'
 import { StoreError, toStoreError } from './store-error'
 
@@ -25,25 +25,23 @@ export type StoreState =
   | { kind: 'loading'; reason: 'starting' | 'locking' | 'clearing' }
   | {
     kind: 'open'
+    residue: Residue
     mode: 'plain' | 'vault'
     snapshot: FullSnapshot
     save: SaveState
-    /** Old plaintext copies the host could not remove. */
-    leftovers: string[]
-    /** Old locations with records that were not imported and are never deleted automatically. */
-    unimported: string[]
     /** Collection of the last change that was refused because it could not be read back. */
     rejected: string | null
+    missed: boolean
   }
   | {
     kind: 'locked'
     form: 'vault' | 'legacy'
     /** Changes that could not be saved are held encrypted in memory. */
     unsaved: boolean
-    /** Something arrived after locking and was not kept. */
+    /** A record that arrived when the workspace closed was not kept. */
     missed: boolean
   }
-  | { kind: 'problem'; reason: ProblemReason; error: StoreError | null; sources: Source[] }
+  | { kind: 'problem'; reason: ProblemReason; error: StoreError | null; sources: Source[]; missed: boolean }
 
 /** A new passphrase that is prepared but not in effect until commit() succeeds. */
 export interface VaultSetup {
@@ -52,7 +50,7 @@ export interface VaultSetup {
   cancel(): void
 }
 
-export interface ClearResult { leftovers: string[] }
+export type ClearResult = Pick<Residue, 'leftovers' | 'remnants'>
 
 interface Pending { snapshot: FullSnapshot; previous?: Pick<EnvelopeSession, 'vaultId' | 'keyEpoch' | 'revision'> }
 
@@ -65,6 +63,8 @@ interface Held {
   /** Set when another window saved first: only these entries are missing from what is stored. */
   added: string[] | null
 }
+
+const residueOf = ({ leftovers = [], unimported = [], remnants = 'none' }: Partial<Residue>): Residue => ({ leftovers, unimported, remnants })
 
 const loadCrypto = () => import('./crypto')
 
@@ -119,8 +119,11 @@ export class LocalStore {
   private uncertain: Array<{ form: 'plain' | 'vault'; written: unknown; session: EnvelopeSession | null }> = []
   private source: Source | null = null
   private resolving = false
-  private leftovers: string[] = []
-  private unimported: string[] = []
+  /** Part of the state until the records are opened again or storage is read anew. */
+  private missed = false
+  /** Another window changed what is stored while a setup was prepared here. */
+  private behind = false
+  private residue = residueOf({})
   /** Counts calls of lock(), so that an operation that was already running still ends locked. */
   private lockRequests = 0
 
@@ -150,7 +153,7 @@ export class LocalStore {
   private emitOpen(save: SaveState, rejected: string | null = null) {
     // While locking or clearing, the workspace must stay unmounted.
     if (!this.snapshot || (this.state.kind === 'loading' && this.state.reason !== 'starting')) return
-    this.emit({ kind: 'open', mode: this.session ? 'vault' : 'plain', snapshot: this.snapshot, save, leftovers: this.leftovers, unimported: this.unimported, rejected })
+    this.emit({ kind: 'open', mode: this.session ? 'vault' : 'plain', snapshot: this.snapshot, save, residue: this.residue, rejected, missed: this.missed })
   }
 
   /** Back to the workspace after a lock that did not happen. */
@@ -161,7 +164,7 @@ export class LocalStore {
 
   private emitProblem(error: StoreError) {
     this.drop()
-    this.emit({ kind: 'problem', reason: problemReason(error), error, sources: [] })
+    this.emit({ kind: 'problem', reason: problemReason(error), error, sources: [], missed: this.missed })
   }
 
   private run<T>(operation: () => Promise<T>): Promise<T> {
@@ -185,20 +188,21 @@ export class LocalStore {
     return this.run(() => this.loadNow())
   }
 
-  private async loadNow() {
+  private async loadNow(missed = false) {
     this.drop()
     this.held = null
+    this.missed = missed
     this.resolving = false
-    this.leftovers = []
+    this.residue = residueOf({})
     this.emit({ kind: 'loading', reason: 'starting' })
     try {
       const stored = await this.options.backend.load()
       if (stored.unreadableKeys.length) throw new StoreError('corrupt', stored.unreadableKeys.join(', '))
       this.generation = stored.generation
-      this.unimported = stored.unimported
+      this.residue = residueOf(stored)
       const sources = this.findSources(stored)
       if (sources.length > 1) {
-        this.emit({ kind: 'problem', reason: 'conflict', error: null, sources })
+        this.emit({ kind: 'problem', reason: 'conflict', error: null, sources, missed: this.missed })
         return
       }
       await this.openSource(sources[0] ?? null)
@@ -258,15 +262,20 @@ export class LocalStore {
     const value = parseText(source.value as string)
     if (source.form === 'vault') crypto.parseEnvelope(value, 'local-vault', this.options.policy)
     else if (!crypto.isLegacyPayload(value, 'state')) throw new StoreError('unsupported', 'envelope')
-    this.emit({ kind: 'locked', form: source.form, unsaved: false, missed: false })
+    this.emit({ kind: 'locked', form: source.form, unsaved: false, missed: this.missed })
   }
 
   /** Another tab or window changed what is stored. */
   externalChange(): Promise<void> {
     return this.run(async () => {
-      if (this.hasUnsavedChanges || this.pending || this.setup || (this.state.kind !== 'open' && this.state.kind !== 'locked')) return
+      if (this.pending || this.setup) { this.behind = true; return }
+      if (this.hasUnsavedChanges || (this.state.kind !== 'open' && this.state.kind !== 'locked')) return
       const stored = await this.options.backend.load().catch(() => null)
-      if (!stored) { await this.loadNow(); return }
+      if (!stored) {
+        if (this.state.kind === 'open') await this.reloadLocked(null)
+        else await this.loadNow(this.missed)
+        return
+      }
       if (stored.generation === this.generation || this.hasUnsavedChanges) return
       const { state } = this
       if (state.kind === 'locked' && state.form === 'vault' && stored.mode === 'vault') {
@@ -278,20 +287,21 @@ export class LocalStore {
         this.generation = stored.generation
         this.emitOpen({ kind: 'saved' })
       } else if (state.kind === 'open') await this.reloadLocked(stored)
-      else await this.loadNow()
+      else await this.loadNow(this.missed)
     })
   }
 
   /** What another window stored needs the passphrase. A visit or capture that ends here is kept for after unlocking. */
-  private async reloadLocked(stored: StoredState) {
+  private async reloadLocked(stored: StoredState | null) {
     const { snapshot: before, session } = this
     this.emit({ kind: 'loading', reason: 'locking' })
     // The workspace hands over its last records while it unmounts.
     await new Promise(resolve => setTimeout(resolve, 0))
     if (!before || !this.snapshot) return
+    const changed = this.snapshot !== before
     const added = addedIds(before, this.snapshot)
     let held: Held | null = null
-    if (added.length && session && stored.envelope !== null) {
+    if (added.length && session && stored && stored.envelope !== null) {
       try {
         const { vaultId, keyEpoch } = parseText(stored.envelope) as Partial<EnvelopeSession>
         // With another key the new passphrase could not open what is held.
@@ -299,9 +309,16 @@ export class LocalStore {
       } catch { /* reported as missed */ }
     }
     await this.loadNow()
-    if (this.state.kind !== 'locked') return
-    this.held = held
-    this.emit({ ...this.state, unsaved: held !== null, missed: added.length > 0 && !held })
+    if (held && this.state.kind === 'locked') {
+      this.held = held
+      this.emit({ ...this.state, unsaved: true })
+    } else if (changed) this.reportMissed()
+  }
+
+  private reportMissed() {
+    if (this.state.kind === 'loading') return
+    this.missed = true
+    this.emit({ ...this.state, missed: true })
   }
 
   // Saving
@@ -309,7 +326,7 @@ export class LocalStore {
   /** Applies a change to the latest records and saves it. False if it was not accepted. */
   update(change: (snapshot: FullSnapshot) => FullSnapshot): boolean {
     if (!this.snapshot) {
-      if (this.state.kind === 'locked') this.emit({ ...this.state, missed: true })
+      if (this.state.kind !== 'open') this.reportMissed()
       return false
     }
     const next = change(this.snapshot)
@@ -355,6 +372,7 @@ export class LocalStore {
   /** Replaces all records. They change in memory only once the new ones are stored. */
   replace(next: FullSnapshot): Promise<void> {
     return this.run(async () => {
+      const before = this.current()
       try { await this.retrying(() => this.write(next)) } catch (cause) {
         const error = toStoreError(cause)
         if (this.uncertain.length) {
@@ -365,9 +383,12 @@ export class LocalStore {
         throw error
       }
       if (!this.snapshot) return
-      this.snapshot = next
+      // What arrived during the write is not part of what was replaced.
+      const added = addedIds(before, this.snapshot)
+      this.snapshot = mergeAdded(next, this.snapshot, added)
       this.savedVersion = this.version
-      this.emitOpen({ kind: 'saved' })
+      if (added.length) this.version += 1
+      await this.flush().catch(() => { /* reported through the state */ })
     })
   }
 
@@ -404,7 +425,7 @@ export class LocalStore {
       const earlier = moved ? this.uncertain.find(write => sameStored(stored, write.form, write.written)) : undefined
       if (moved && sameStored(stored, form, written)) {
         // The write took effect and only the reply was lost.
-        result = { generation: stored.generation, leftovers: [] }
+        result = stored
       } else if (moved && earlier) {
         // An earlier write took effect, and with it its key. Continue from it; the caller's retry writes the latest state.
         this.generation = stored.generation
@@ -422,7 +443,7 @@ export class LocalStore {
     this.uncertain = []
     // The caller may have dropped the records while the write was running.
     if (this.snapshot) this.session = session
-    this.leftovers = result.leftovers
+    this.residue = residueOf({ ...this.residue, ...result })
     this.resolving = false
     this.source = null
     if (replacesOldCopy) {
@@ -499,6 +520,9 @@ export class LocalStore {
         const needsNewKey = legacy || (session !== null && (secret.kind === 'recovery' || replaced || !await this.mayWrite(session)))
         if (this.lockRequests !== lockRequests) throw new StoreError('cancelled')
         this.generation = generation
+        // A recovery that was not finished must not write its older records later.
+        this.pending = null
+        this.endSetup()
         if (needsNewKey) {
           this.pending = { snapshot, previous: session ?? undefined }
           return 'new-passphrase'
@@ -507,6 +531,7 @@ export class LocalStore {
         this.session = session
         this.savedVersion = this.version
         this.held = null
+        this.missed = false
         this.emitOpen({ kind: 'saved' })
         if (unsaved || this.resolving) {
           this.version += 1
@@ -526,6 +551,14 @@ export class LocalStore {
     })
   }
 
+  /** Changes by other windows wait for the setup, which would be lost if they closed the workspace. */
+  private endSetup() {
+    this.setup = null
+    if (!this.behind) return
+    this.behind = false
+    void this.externalChange()
+  }
+
   /** Prepares a new passphrase and recovery key: to turn encryption on, to rotate (`current` required), or after unlock(). */
   prepareVault(passphrase: string, current?: string): Promise<VaultSetup> {
     return this.run(async () => {
@@ -540,7 +573,7 @@ export class LocalStore {
       let { revision } = created.session
       const setup: VaultSetup = {
         recoveryKey,
-        cancel: () => { if (this.setup === setup) this.setup = null },
+        cancel: () => { if (this.setup === setup) this.endSetup() },
         commit: () => {
           const { lockRequests } = this
           return this.run(async () => {
@@ -568,6 +601,7 @@ export class LocalStore {
             this.setup = null
             this.pending = null
             this.held = null
+            this.missed = false
             if (locksAfter || this.lockRequests !== lockRequests) await this.lockNow()
             else await this.flush().catch(() => { /* reported through the state */ })
           })
@@ -583,7 +617,7 @@ export class LocalStore {
     return this.run(async () => {
       if (!this.session || !this.snapshot) throw new StoreError('locked')
       await this.openStored({ kind: 'passphrase', value: passphrase })
-      this.setup = null
+      this.endSetup()
       await this.retrying(async () => {
         const { version } = this
         await this.commit('plain', storedSnapshot(this.current()), null, true)
@@ -599,7 +633,7 @@ export class LocalStore {
     if (this.state.kind === 'locked') {
       // Records opened with a recovery key or an old PIN, still waiting for a new passphrase.
       this.pending = null
-      this.setup = null
+      this.endSetup()
       return Promise.resolve()
     }
     if (!this.session || this.state.kind !== 'open') return Promise.resolve()
@@ -634,7 +668,7 @@ export class LocalStore {
     }
     this.drop()
     this.source = null
-    this.emit({ kind: 'locked', form: 'vault', unsaved: this.held !== null, missed: false })
+    this.emit({ kind: 'locked', form: 'vault', unsaved: this.held !== null, missed: this.missed })
   }
 
   // Deleting and exporting
@@ -648,15 +682,15 @@ export class LocalStore {
     return this.run(async () => {
       this.drop()
       const { backend, storage } = this.options
-      const leftovers = await backend.clear().then(result => result.leftovers, (cause: unknown) => [String(toStoreError(cause).message)])
+      let { leftovers, remnants } = residueOf(await backend.clear().catch((cause: unknown) => ({ leftovers: [toStoreError(cause).message] })))
       try {
         removeOldWebState(storage)
         storage.removeItem(lockoutStorageKey)
       } catch { /* checked below */ }
       leftovers.push(...Object.keys(rawOldWebState(storage)))
       await this.loadNow()
-      if (!leftovers.length && !(this.snapshot && !snapshotHasData(this.snapshot))) leftovers.push('storage')
-      return { leftovers }
+      if (!leftovers.length && !(this.snapshot && !snapshotHasData(this.snapshot))) remnants = 'records'
+      return { leftovers, remnants }
     })
   }
 
@@ -664,9 +698,13 @@ export class LocalStore {
   async exportRaw(): Promise<string> {
     const { backend, storage } = this.options
     const main = await backend.load().catch((cause: unknown) => ({ error: toStoreError(cause).message }))
+    const { held } = this
+    const complete = held && 'generation' in main && (main.generation === held.generation || (main.envelope !== null && held.uncertain.includes(main.envelope)))
+    // Ids: `unsaved` counts only for these, the rest is newer in `main`. Null: it holds everything. Absent: not known.
+    const unsavedAdded = held?.added ?? (complete ? null : undefined)
     const state = storage.getItem(webStateKey)
     // Compact, because a full vault must stay below the size limit for exports.
-    return JSON.stringify({ format: 'tacitweave-raw-state-v1', exportedAt: new Date().toISOString(), main, ...(this.held ? { unsaved: this.held.envelope } : {}), browser: { ...rawOldWebState(storage), ...(state === null ? {} : { [webStateKey]: state }) } })
+    return JSON.stringify({ format: 'tacitweave-raw-state-v1', exportedAt: new Date().toISOString(), main, ...(held ? { unsaved: held.envelope, unsavedAdded } : {}), browser: { ...rawOldWebState(storage), ...(state === null ? {} : { [webStateKey]: state }) } })
   }
 }
 

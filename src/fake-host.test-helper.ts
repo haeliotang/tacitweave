@@ -3,7 +3,8 @@
 /**
  * In-memory stand-in for the Rust storage commands, for unit and browser tests.
  * It follows apps/desktop/src-tauri/src/storage.rs: the same modes, checks,
- * error strings, and fields that are ignored.
+ * error strings, and fields that are ignored. The import of old databases, which
+ * the host does only while its own never had a row, is not part of it.
  */
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 export interface HostFault {
@@ -33,8 +34,17 @@ export class FakeHost {
   rows = new Map<string, string>()
   generation = 0
   envelope: string | null = null
+  /** Old copies that cannot be deleted. The host knows once it tried. */
   leftovers: string[] = []
-  /** Old locations with records that were not imported. */
+  private reported: string[] = []
+  /** The database can be written but not compacted. */
+  vacuumFails = false
+  private needsVacuum = false
+  /** Another program holds the database, so that deleting the records fails. */
+  clearFails = false
+  /** An old database that cannot be read while the current one never had a row. */
+  failedImport: string | null = null
+  /** Old locations with something that is not in the database; the host looks again when it cleans up. */
   unimported: string[] = []
   exports = new Map<string, string>()
   calls: string[] = []
@@ -59,19 +69,27 @@ export class FakeHost {
     return result === undefined ? null : JSON.parse(JSON.stringify(result))
   }
 
+  private get remnants() { return this.needsVacuum ? 'traces' : 'none' }
+
   private dispatch(command: string, args: Record<string, Json>): unknown {
+    if (this.failedImport !== null && ['db_status', 'load_state', 'commit_plain', 'commit_vault'].includes(command)) throw `legacy_migration_failed: ${this.failedImport}: database_corrupt: file is not a database`
     switch (command) {
-      case 'host_info': return { platform: 'test', app_version: '9.9.9', app_data_dir: '/data', database_path: '/data/tacitweave.db', sandbox: 'app-data-api-only' }
+      case 'host_info': return { platform: 'test', app_version: '9.9.9', app_data_dir: '/data', database_path: '/data/tacitweave.db', sandbox: 'app-data-api-only', old_places: this.unimported }
       case 'db_status': return { path: '/data/tacitweave.db', ready: true, tables: 3, schema_version: 3 }
       case 'load_state': return this.load()
       case 'commit_plain': return this.commitPlain(args)
       case 'commit_vault': return this.commitVault(args)
       case 'clear_state':
+        // Old copies are deleted even if the database cannot be changed.
+        this.unimported = []
+        this.reported = []
+        this.failedImport = null
+        if (this.clearFails) return { generation: this.generation, leftovers: this.leftovers, unimported: [], remnants: 'records' }
         this.rows.clear()
         this.envelope = null
-        this.unimported = []
         this.generation += 1
-        return { generation: this.generation, leftovers: this.leftovers }
+        this.needsVacuum = this.vacuumFails
+        return { generation: this.generation, leftovers: this.leftovers, unimported: [], remnants: this.remnants }
       case 'write_export': {
         const name = String(args.name)
         if (name.length > 120 || name.includes('..') || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.(json|txt)$/.test(name) || /^(con|prn|aux|nul|(com|lpt)\d)\./i.test(name)) throw 'invalid_export_name'
@@ -102,7 +120,7 @@ export class FakeHost {
     for (const [, field, list] of collections) snapshot[field] ??= emptyValue(list)
     const legacy = this.rows.get('encrypted') ?? null
     const mode = this.envelope !== null ? (hasPlaintext || legacy !== null ? 'conflict' : 'vault') : legacy !== null ? 'legacy-encrypted' : hasPlaintext ? 'plain' : 'empty'
-    return { generation: this.generation, mode, snapshot: hasPlaintext ? snapshot : null, envelope: this.envelope, legacyEncrypted: legacy, unreadableKeys: unreadableRows.map(row => row.key), unreadableRows, unimported: this.unimported }
+    return { generation: this.generation, mode, snapshot: hasPlaintext ? snapshot : null, envelope: this.envelope, legacyEncrypted: legacy, unreadableKeys: unreadableRows.map(row => row.key), unreadableRows, unimported: this.unimported, leftovers: this.reported, remnants: this.remnants }
   }
 
   private check({ expectedGeneration, resolveConflict }: Record<string, Json>) {
@@ -148,10 +166,13 @@ export class FakeHost {
     this.check(args)
     const current = this.envelope === null ? null : this.head(this.envelope)
     if (current && current.vaultId === next.vaultId && (next.revision <= current.revision || next.keyEpoch < current.keyEpoch)) throw 'revision_rollback'
+    if (this.envelope === null || this.rows.size) this.needsVacuum = true
+    this.needsVacuum &&= this.vacuumFails
+    this.reported = this.leftovers
     this.rows.clear()
     this.envelope = args.envelope
     this.generation += 1
-    return { generation: this.generation, leftovers: this.leftovers }
+    return { generation: this.generation, leftovers: this.leftovers, unimported: this.unimported, remnants: this.remnants }
   }
 }
 

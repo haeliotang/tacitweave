@@ -54,7 +54,11 @@ read -rs SECRET; printf '%s' "$SECRET" | node envelope-reference.mjs vault.json 
 ```
 
 - 成功时显示 `opened: …`，说明打开的是哪一份、第几次修订。没有这一行就是没有成功。
-- 原始数据可能含多份密文：`unsaved`（锁定时没能写入的修改，最新）、`main`（主存储）、`browser`（浏览器副本）。工具按这个顺序打开第一份能打开的，并列出其余的；用 `--pick main` 等指定其中一份。
+- 原始数据可能含多份密文：`unsaved`（锁定时没能写入的修改）、`main`（主存储）、`browser`（浏览器副本）。工具按这个顺序打开第一份能打开的，并列出其余的；用 `--pick main` 等指定其中一份。
+- `opened: unsaved + main`：锁定后另一个窗口又保存过，工具已把没能写入的记录并入主存储那一份。
+- `opened: unsaved + unencrypted main`：主存储那一份没有加密，也无法验证。只有并入的记录来自密文；拿到过这个文件的人可能改动过其余记录。
+- `unsaved: … record(s) of the opened envelope are missing from this output`：打开的密文里有多少条记录不在输出中。它们可能在另一个窗口里被改过或删除，也可能是文件被人改动；用 `--pick unsaved` 可单独导出那一份。
+- `main: holds … record(s) that this output lacks`：那一份里有输出中没有的记录，可能更新、改过或已被删除。请用 `--pick` 把它也导出，自行比较。提示 `it may hold records …` 时，工具用这个口令打不开那一份，无法比较。
 - `wrong secret`：口令或密钥不对。换过口令后，旧文件只能用当时的口令或密钥打开。
 - `--out` 不会覆盖已有文件。
 

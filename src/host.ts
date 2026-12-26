@@ -10,6 +10,8 @@ export interface HostInfo {
   app_data_dir: string
   database_path: string
   sandbox: string
+  /** Old locations that hold files, whether or not they were imported. */
+  old_places: string[]
 }
 
 export interface DbStatus {
@@ -63,9 +65,8 @@ export const hostBackend: StateBackend = {
     const stored = await call<StoredState>('load_state')
     return { ...stored, snapshot: unpackSnapshot(stored.snapshot) }
   },
-  async commitPlain(expectedGeneration: number, snapshot: Record<string, unknown>, { leaveVault, resolveConflict }: CommitOptions) {
-    return { ...await call<{ generation: number }>('commit_plain', { expectedGeneration, snapshot: packSnapshot(snapshot), leaveVault, resolveConflict }), leftovers: [] }
-  },
+  commitPlain: (expectedGeneration: number, snapshot: Record<string, unknown>, { leaveVault, resolveConflict }: CommitOptions) =>
+    call('commit_plain', { expectedGeneration, snapshot: packSnapshot(snapshot), leaveVault, resolveConflict }),
   commitVault: (expectedGeneration, envelope, { resolveConflict }) => call('commit_vault', { expectedGeneration, envelope, resolveConflict }),
   clear: () => call('clear_state'),
 }

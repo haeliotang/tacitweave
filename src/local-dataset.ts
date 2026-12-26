@@ -44,7 +44,7 @@ export class SnapshotError extends Error {
   }
 }
 
-const listCollections = ['motifs', 'relationships', 'signals', 'captures', 'symbolicSessions', 'spaces'] as const
+export const listCollections = ['motifs', 'relationships', 'signals', 'captures', 'symbolicSessions', 'spaces'] as const
 const collections = [...listCollections, 'field'] as const
 const reservedKeys = new Set<string>([...collections, 'quarantine', 'schemaVersion'])
 const entryGuards = { motifs: isMotifEntry, relationships: isRelationshipTrigger, signals: isSignalSession, captures: isCaptureProvenance, symbolicSessions: isSymbolicSession }

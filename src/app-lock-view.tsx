@@ -91,6 +91,11 @@ function useRemaining(store: LocalStore, attempt: unknown) {
   return remaining
 }
 
+/** What earlier versions left on disk; empty where there is no host to ask. */
+const oldPlaces = async () => (await getHostInfo())?.old_places ?? []
+
+const Paths = ({ paths }: { paths: string[] }) => <ul>{paths.map(path => <li key={path}><code>{path}</code></li>)}</ul>
+
 /** Actions that stay possible while the records cannot be opened. */
 function RawActions({ store, onClear }: { store: LocalStore; onClear: () => void }) {
   const { t } = useLanguage()
@@ -101,11 +106,17 @@ function RawActions({ store, onClear }: { store: LocalStore; onClear: () => void
     const raw = store.exportRaw()
     await save('tacitweave-raw-state.json', raw)
     const { main } = JSON.parse(await raw) as { main: { error?: string } }
-    // In the browser the raw text is in the file even then.
-    setUnread(main.error === undefined ? null : (await getHostInfo())?.database_path ?? null)
+    // In the browser the raw text is in the file even then. After a failed import
+    // the current database is empty; ProblemScreen names the places to copy.
+    setUnread(main.error === undefined || main.error.startsWith(importFailed) ? null : (await getHostInfo())?.database_path ?? null)
   }
   const clear = async () => {
-    if (await ask({ title: t('删除本机全部数据？此操作不可撤销。'), body: <p>{t('没有口令和恢复密钥时，已删除的数据无法恢复。建议先导出原始数据。')}</p>, confirm: t('确认删除'), danger: true })) onClear()
+    const places = await oldPlaces()
+    const body = <>
+      <p>{t('没有口令和恢复密钥时，已删除的数据无法恢复。建议先导出原始数据。')}</p>
+      {places.length > 0 && <><p>{t('旧版本留下的这些数据也会一并删除。导出的原始数据不包含它们；需要保留时，请先取消并自行复制：')}</p><Paths paths={places} /></>}
+    </>
+    if (await ask({ title: t('删除本机全部数据？此操作不可撤销。'), body, confirm: t('确认删除'), danger: true })) onClear()
   }
   return <>
     <button className="quiet-button wide" type="button" onClick={() => void exportRaw()}>{t('导出原始数据（不解密）')}</button>
@@ -174,6 +185,20 @@ export function LockScreen({ store, state, autoLockMs, onClear }: { store: Local
   </main>
 }
 
+const importFailed = 'legacy_migration_failed'
+
+/** The current database is empty in this state, so only the old places matter. */
+function FailedImport() {
+  const { t } = useLanguage()
+  const [places, setPlaces] = useState<string[]>([])
+  useEffect(() => { void oldPlaces().then(setPlaces) }, [])
+  return <div className="error-inline" role="alert">
+    <p>{t('旧版本的数据库没能导入，原文件没有改动。应用没有打开空的数据库，以免看起来像数据丢失。')}</p>
+    {places.length > 0 && <><p>{t('旧数据在这些位置。删除任何内容之前，请先退出应用并全部复制；导出的原始数据不包含它们：')}</p><Paths paths={places} /></>}
+    <p>{t('如果下面指出的数据库文件无法修复，可以把它移到其他文件夹保存，再重新读取；应用会导入其余的旧数据库，没有时从空白开始。')}</p>
+  </div>
+}
+
 const problemTitles: Record<ProblemReason, string> = {
   unsupported: '这个版本不能打开数据',
   corrupt: '数据已损坏',
@@ -194,12 +219,16 @@ export function ProblemScreen({ store, state, onClear }: { store: LocalStore; st
   const keep = async (source: Source) => {
     if (await ask({ title: t('保留这一份？'), body: <><p>{name(source)}</p><p>{t('打开并确认写入后，另一份会被删除。')}</p></>, confirm: t('保留这一份'), danger: true })) await store.keepSource(source)
   }
+  const isImport = state.error?.code === importFailed
   return <main className="lock-overlay" aria-label={t('存储问题')}>
     <div className="lock-card">
       <p className="eyebrow">{t('本机数据')}</p>
-      <h1>{t(problemTitles[state.reason])}</h1>
-      <p className="muted">{t(problemTexts[state.reason])} {t('在你选择之前，应用不会写入任何内容。')}</p>
+      <h1>{t(isImport ? '旧数据没能导入' : problemTitles[state.reason])}</h1>
+      {/* Every attempt mounts this screen again, so the list is current. */}
+      {isImport && <FailedImport />}
+      <p className="muted">{!isImport && t(problemTexts[state.reason])} {t('在你选择之前，应用不会写入任何内容。')}</p>
       {state.error && <p className="note"><code>{state.error.message}</code></p>}
+      {state.missed && <p className="error-inline" role="alert">{t('另一个窗口改动了存储，这里刚结束的一条记录没有保存。')}</p>}
       {state.sources.map(source => <button key={`${source.place}-${source.form}`} type="button" className="quiet-button wide" onClick={() => void keep(source)}>{t('保留')}：{name(source)}</button>)}
       <button className="primary-button wide" type="button" onClick={() => void store.load()}>{t('重新读取')}</button>
       <RawActions store={store} onClear={onClear} />
@@ -208,9 +237,11 @@ export function ProblemScreen({ store, state, onClear }: { store: LocalStore; st
   </main>
 }
 
-export function AppLockSettings({ store, enabled, autoLockMs, onAutoLockChange }: { store: LocalStore; enabled: boolean; autoLockMs: number; onAutoLockChange: (value: number) => void }) {
+export function AppLockSettings({ store, state, autoLockMs, onAutoLockChange }: { store: LocalStore; state: Extract<StoreState, { kind: 'open' }>; autoLockMs: number; onAutoLockChange: (value: number) => void }) {
   const { t } = useLanguage()
   const { ask, dialog } = useAsk()
+  const enabled = state.mode === 'vault'
+  const { leftovers, unimported, remnants } = state.residue
   const [setupOpen, setSetupOpen] = useState(false)
   const [setupBusy, setSetupBusy] = useState(false)
   const [status, setStatus] = useState('')
@@ -230,7 +261,11 @@ export function AppLockSettings({ store, enabled, autoLockMs, onAutoLockChange }
     <p className="card-label">{t('应用锁')}</p>
     {enabled
       ? <>
-        <p>{t('已开启。本机数据以 AES-256-GCM 加密保存，密钥由口令经 Argon2id 派生。如果有人复制了数据文件，保护强度取决于口令；导出的明文文件不受保护。')}</p>
+        <p>{t(leftovers.length + unimported.length > 0
+          ? '已开启，但本机仍有未加密的数据：旧版本留下的内容没有加密，位置见页面上方的提示。只有当前数据以 AES-256-GCM 加密保存，密钥由口令经 Argon2id 派生。如果有人复制了数据文件，保护强度取决于口令；导出的明文文件不受保护。'
+          : remnants !== 'none'
+            ? '已开启。当前数据以 AES-256-GCM 加密保存，密钥由口令经 Argon2id 派生；但数据库文件里可能还留有旧明文的残片，应用会重试清理。如果有人复制了数据文件，保护强度取决于口令；导出的明文文件不受保护。'
+            : '已开启。本机数据以 AES-256-GCM 加密保存，密钥由口令经 Argon2id 派生。如果有人复制了数据文件，保护强度取决于口令；导出的明文文件不受保护。')}</p>
         <label className="app-lock-auto">{t('无操作自动锁定')}
           <select value={autoLockMs} onChange={event => onAutoLockChange(Number(event.target.value))}>
             {![60_000, 300_000, 900_000, 0].includes(autoLockMs) && <option value={autoLockMs}>{Math.round(autoLockMs / 1000)} s</option>}

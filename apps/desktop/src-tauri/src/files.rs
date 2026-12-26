@@ -16,6 +16,8 @@ const LEGACY_BUNDLE_IDS: &[&str] = &[
     "com.iceptless.tacitweave",
 ];
 pub const LEGACY_DATABASE_NAMES: [&str; 2] = ["familiweave.db", DATABASE_NAME];
+const LOCK_NAME: &str = "tacitweave.lock";
+const IMPORT_MARKER_NAME: &str = "legacy-import-disabled";
 const DATABASE_SUFFIXES: &[&str] = &["", "-journal", "-wal", "-shm"];
 /// A raw export can hold a full vault, a second one with unsaved changes, and
 /// old copies. The same limit as `maxImportBytes`.
@@ -25,8 +27,11 @@ pub struct Locations {
     pub data: PathBuf,
     /// Data directories of earlier bundle identifiers.
     pub legacy_data: Vec<PathBuf>,
-    /// WebView storage of those identifiers, which mirrored the records.
+    /// WebView storage of those identifiers. It can hold records that never
+    /// reached the database: v0.1.x ignored a failed database write.
     pub legacy_web: Vec<PathBuf>,
+    /// Files that v0.1.x wrote beside the current database, such as exports.
+    pub exports: PathBuf,
 }
 
 impl Locations {
@@ -45,6 +50,7 @@ impl Locations {
             .filter(|path| !legacy_data.contains(path))
             .collect();
         Self {
+            exports: data.join("local-files"),
             data,
             legacy_data,
             legacy_web,
@@ -57,11 +63,56 @@ impl Locations {
 
     /// Once present, legacy databases are never imported again.
     fn import_marker(&self) -> PathBuf {
-        self.data.join("legacy-import-disabled")
+        self.data.join(IMPORT_MARKER_NAME)
     }
 
-    fn exports(&self) -> PathBuf {
-        self.data.join("local-files")
+    /// Old places whose content is never compared with the current database.
+    pub fn uncompared(&self) -> impl Iterator<Item = &PathBuf> {
+        iter::once(&self.exports).chain(&self.legacy_web)
+    }
+
+    pub fn old_places(&self) -> impl Iterator<Item = &PathBuf> {
+        self.uncompared().chain(&self.legacy_data)
+    }
+
+    /// Whether this is a file of the current database, a link to one, or a
+    /// directory that holds one. People link the old and the new location so that
+    /// both apps share a database. Such a path is not an old copy: it must never
+    /// be deleted as one, nor named to the user as something to delete.
+    pub fn is_current(&self, path: &Path) -> bool {
+        let data = resolve(&self.data);
+        let path = resolve(path);
+        database_files(&resolve(&self.database()))
+            .into_iter()
+            .chain([data.join(LOCK_NAME), data.join(IMPORT_MARKER_NAME)])
+            .any(|file| file.starts_with(&path))
+    }
+
+    /// An old place, or only its other entries if it also holds the current database.
+    pub fn without_current(&self, place: &Path) -> Vec<PathBuf> {
+        if !self.is_current(place) {
+            return vec![place.to_path_buf()];
+        }
+        let mut entries = with_contents(place);
+        entries.retain(|entry| !self.is_current(entry));
+        entries
+    }
+
+    /// Links to the current database inside an old place.
+    pub fn current_links(&self, place: &Path) -> Vec<PathBuf> {
+        let mut entries = with_contents(place);
+        entries.retain(|entry| is_link(entry) && self.is_current(entry));
+        entries
+    }
+
+    /// Every old place that holds a file, for the user to copy or to delete. It
+    /// does not need the database, so it also works after a failed import.
+    pub fn occupied_old_places(&self) -> Vec<String> {
+        self.old_places()
+            .flat_map(|place| self.without_current(place))
+            .filter(|place| holds_files(place, &self.current_links(place)))
+            .map(|place| describe(&place))
+            .collect()
     }
 }
 
@@ -72,6 +123,67 @@ fn file_error(error: std::io::Error) -> String {
 /// Unlike `Path::exists`, this reports broken links and unreadable entries as present.
 pub fn is_present(path: &Path) -> bool {
     !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound)
+}
+
+/// The path without links. The file itself may be missing.
+fn resolve(path: &Path) -> PathBuf {
+    fs::canonicalize(path)
+        .or_else(|error| match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => fs::canonicalize(parent).map(|parent| parent.join(name)),
+            _ => Err(error),
+        })
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+pub fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
+}
+
+/// Removes a link, not its target, and returns the target.
+pub fn unlink(path: &Path) -> Option<PathBuf> {
+    let target = is_link(path).then(|| resolve(path))?;
+    if let Err(error) = fs::remove_file(path) {
+        eprintln!("could not remove {}: {error}", path.display());
+        return None;
+    }
+    Some(target)
+}
+
+/// Whether there is anything but directories and `known` files. What cannot be
+/// read counts as a file, and so does a link.
+pub fn holds_files(path: &Path, known: &[PathBuf]) -> bool {
+    if known.iter().any(|file| file == path) || !is_present(path) {
+        return false;
+    }
+    if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
+        return true;
+    }
+    fs::read_dir(path).map_or(true, |mut entries| {
+        entries.any(|entry| entry.map_or(true, |entry| holds_files(&entry.path(), known)))
+    })
+}
+
+/// A database with its journal files.
+pub fn database_files(database: &Path) -> Vec<PathBuf> {
+    DATABASE_SUFFIXES
+        .iter()
+        .map(|suffix| {
+            let mut path = database.as_os_str().to_owned();
+            path.push(suffix);
+            path.into()
+        })
+        .collect()
+}
+
+/// The entries of a directory, then the directory. A link is not followed.
+pub fn with_contents(directory: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if !is_link(directory) {
+        let entries = fs::read_dir(directory).into_iter().flatten().flatten();
+        paths.extend(entries.map(|entry| entry.path()));
+    }
+    paths.push(directory.to_path_buf());
+    paths
 }
 
 fn private_file(options: &mut OpenOptions) -> &mut OpenOptions {
@@ -105,17 +217,14 @@ pub fn prepare_directory(locations: &Locations) -> Result<(), String> {
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(&locations.data).map_err(file_error)?;
     repair_mode(&locations.data, 0o700);
-    for suffix in DATABASE_SUFFIXES {
-        repair_mode(
-            &locations.data.join(format!("{DATABASE_NAME}{suffix}")),
-            0o600,
-        );
+    for path in database_files(&locations.database()) {
+        repair_mode(&path, 0o600);
     }
-    let exports = locations.exports();
-    let is_directory = fs::symlink_metadata(&exports).is_ok_and(|metadata| metadata.is_dir());
+    let exports = &locations.exports;
+    let is_directory = fs::symlink_metadata(exports).is_ok_and(|metadata| metadata.is_dir());
     if is_directory {
-        repair_mode(&exports, 0o700);
-        for entry in fs::read_dir(&exports).into_iter().flatten().flatten() {
+        repair_mode(exports, 0o700);
+        for entry in fs::read_dir(exports).into_iter().flatten().flatten() {
             if entry.file_type().is_ok_and(|kind| kind.is_file()) {
                 repair_mode(&entry.path(), 0o600);
             }
@@ -127,7 +236,7 @@ pub fn prepare_directory(locations: &Locations) -> Result<(), String> {
 /// Serialises start-up between app instances. Released when the file is closed, also by a kill.
 pub fn startup_lock(locations: &Locations) -> Result<File, String> {
     let file = private_file(OpenOptions::new().create(true).append(true))
-        .open(locations.data.join("tacitweave.lock"))
+        .open(locations.data.join(LOCK_NAME))
         .map_err(file_error)?;
     file.lock().map_err(file_error)?;
     Ok(file)
@@ -176,35 +285,21 @@ pub fn describe(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Removes every plaintext copy outside the current database, except `kept`, and
-/// returns the paths that are still there. One failure does not stop the others.
-pub fn remove_old_copies(locations: &Locations, kept: &[PathBuf]) -> Vec<String> {
-    for directory in &locations.legacy_data {
-        let is_directory = fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir());
-        if is_directory && !kept.contains(directory) {
-            // The records go first, in case something else in the directory cannot be removed.
-            for name in LEGACY_DATABASE_NAMES {
-                for suffix in DATABASE_SUFFIXES {
-                    remove(&directory.join(format!("{name}{suffix}")));
-                }
-            }
+/// Removes the paths and returns those that are still there, a link as its target.
+/// A directory stays while an earlier path inside it does. One failure does not
+/// stop the others.
+pub fn remove_all(paths: &[PathBuf]) -> Vec<String> {
+    let mut left = Vec::<&PathBuf>::new();
+    for path in paths {
+        if !left.iter().any(|inner| inner.starts_with(path)) && !remove(path) {
+            left.push(path);
         }
     }
-    iter::once(&locations.exports())
-        .chain(&locations.legacy_data)
-        .chain(&locations.legacy_web)
-        .filter(|path| !kept.contains(path) && !remove(path))
-        .map(|path| describe(path))
-        .collect()
-}
-
-/// Last resort of an explicit "delete everything" on a database that cannot be used.
-pub fn remove_database(locations: &Locations) -> Vec<String> {
-    DATABASE_SUFFIXES
-        .iter()
-        .map(|suffix| locations.data.join(format!("{DATABASE_NAME}{suffix}")))
-        .filter(|path| !remove(path))
-        .map(|path| describe(&path))
+    left.into_iter()
+        .map(|path| match fs::canonicalize(path) {
+            Ok(target) if is_link(path) => describe(&target),
+            _ => describe(path),
+        })
         .collect()
 }
 

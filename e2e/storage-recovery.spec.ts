@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { readFile } from 'node:fs/promises'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import { chinese, enableLock, expectAccessible, expectOpen, finishSetup, loadDemo, openSettings, passphrase, storageDump, unlock, useDesktopHost, webState } from './helpers'
 
 const importFile = (page: Page, contents: string) => page.locator('input[type="file"]').setInputFiles({ name: 'tacitweave-raw-state.json', mimeType: 'application/json', buffer: Buffer.from(contents) })
@@ -98,9 +98,132 @@ test('desktop: old data that was not imported is reported', async ({ page }) => 
   await expect(page.locator('.storage-notice')).toContainText('/data/com.iceptless.tacitweave')
   await expectAccessible(page)
   expect(chinese(await page.locator('.storage-notice').innerText())).toEqual([])
+  // How to remove it, and at what cost.
+  await expect(page.locator('.storage-notice')).toContainText('delete it yourself at these paths')
+  await expect(page.locator('.storage-notice')).toContainText('also deletes the current data')
 })
 
-test('a visit that ends because another tab saved is there after unlocking', async ({ page, context }) => {
+test('desktop: the current database is never named as something to delete', async ({ page }) => {
+  const host = await useDesktopHost(page)
+  Object.assign(host, { vacuumFails: true })
+  await loadDemo(page)
+  await enableLock(page)
+  await unlock(page)
+  await expectOpen(page)
+  const notice = page.locator('.storage-notice')
+  await expect(notice).toHaveCount(1)
+  await expect(notice).toContainText('do not delete it')
+  await expect(notice).not.toContainText('tacitweave.db')
+  await expectAccessible(page)
+  expect(chinese(await notice.innerText())).toEqual([])
+  const panel = page.locator('.app-lock-panel')
+  await openSettings(page)
+  await expect(panel).toContainText('may still hold fragments of old plaintext')
+
+  // "Delete everything" while the database cannot be changed, then without compaction.
+  const outcome = page.locator('.storage-notice.global')
+  const deleteAll = async () => {
+    await page.getByRole('button', { name: 'Delete all local data' }).click()
+    await page.getByRole('button', { name: 'Confirm delete' }).click()
+  }
+  host.clearFails = true
+  await deleteAll()
+  await expect(outcome).toContainText('The current data was not deleted')
+  await expectAccessible(page)
+  expect(chinese(await outcome.innerText())).toEqual([])
+  await expect(page.getByRole('heading', { name: 'App locked' })).toBeVisible()
+  host.clearFails = false
+  await outcome.getByRole('button', { name: 'Close' }).click()
+  await deleteAll()
+  await expect(outcome).toContainText('fragments may remain in the database file')
+  await expect(outcome).not.toContainText('tacitweave.db')
+  expect(chinese(await outcome.innerText())).toEqual([])
+})
+
+test('desktop: the lock settings do not claim that everything is encrypted while old plaintext is left', async ({ page }) => {
+  const host = await useDesktopHost(page)
+  await loadDemo(page)
+  await enableLock(page)
+  const panel = page.locator('.app-lock-panel')
+  for (const [left, text] of [
+    [{ leftovers: [], unimported: [] }, 'Enabled. Local data is encrypted'],
+    [{ leftovers: [], unimported: ['/data/local-files'] }, 'still holds unencrypted data'],
+    [{ leftovers: ['/data/familiweave.db'], unimported: [] }, 'still holds unencrypted data'],
+  ] as const) {
+    Object.assign(host, left)
+    await page.reload()
+    await unlock(page)
+    await expectOpen(page)
+    // The host looks again with every vault write.
+    await openSettings(page)
+    const saves = host.calls.filter(call => call === 'commit_vault').length
+    await importFile(page, JSON.stringify({ version: 'local-dataset-v2', motifs: [], relationships: [] }))
+    await page.getByRole('alertdialog').or(page.getByRole('dialog')).getByRole('button', { name: 'Replace' }).click()
+    await expect.poll(() => host.calls.filter(call => call === 'commit_vault').length).toBeGreaterThan(saves)
+    await expect(panel).toContainText(text)
+    expect(chinese(await panel.innerText())).toEqual([])
+  }
+  const notice = page.locator('.storage-notice')
+  await expect(notice).toContainText('/data/familiweave.db')
+  await expect(notice).toContainText('Check that they hold no other files')
+  expect(chinese(await notice.innerText())).toEqual([])
+})
+
+test('desktop: a failed import names every old place, not the empty database, and can be retried', async ({ page }) => {
+  const host = await useDesktopHost(page)
+  const places = ['/data/com.inceptless.familiweave', '/data/com.iceptless.familiweave', '/web/com.inceptless.familiweave']
+  Object.assign(host, { failedImport: `${places[0]}/familiweave.db`, unimported: places })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Old data could not be imported' })).toBeVisible()
+  const screen = page.locator('.lock-card')
+  for (const place of places) await expect(screen.getByText(place, { exact: true })).toBeVisible()
+  await expect(screen).toContainText(`${places[0]}/familiweave.db`)
+  await expectAccessible(page)
+  await page.getByRole('button', { name: 'Export raw data (not decrypted)' }).click()
+  await expect(page.getByText(/Exported to/)).toBeVisible()
+  await expect(screen).not.toContainText('tacitweave.db')
+  expect(chinese(await screen.innerText())).toEqual([])
+
+  await page.getByRole('button', { name: 'Delete all local data' }).click()
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog).toContainText('will be deleted as well')
+  for (const place of places) await expect(dialog).toContainText(place)
+  await expectAccessible(page)
+  expect(chinese(await dialog.innerText())).toEqual([])
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(host.calls).not.toContain('clear_state')
+
+  // The user moved the damaged file away.
+  Object.assign(host, { failedImport: null, unimported: [] })
+  await page.getByRole('button', { name: 'Read again' }).click()
+  await expectOpen(page)
+})
+
+test('a joined copy with an unencrypted part says so, and how many encrypted records it lacks', async ({ page }) => {
+  await loadDemo(page)
+  await enableLock(page)
+  const { envelope } = (await webState(page))!
+  await page.evaluate(() => localStorage.removeItem('tacitweave.state.v2'))
+  await page.reload()
+  await openSettings(page)
+  const forged = { format: 'tacitweave-raw-state-v1', main: { generation: 1, mode: 'plain', snapshot: { motifs: [], relationships: [] } }, unsaved: envelope, unsavedAdded: [], browser: {} }
+  await importFile(page, JSON.stringify(forged))
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('combobox').locator('option').first()).toContainText('unencrypted and unverified')
+  await dialog.getByRole('button', { name: 'Open' }).click()
+  await expect(dialog).toContainText('The current storage in this file is not encrypted')
+  await expectAccessible(page)
+  expect(chinese(await dialog.innerText())).toEqual([])
+  await dialog.getByLabel('Passphrase or recovery key at the time of the export').fill(passphrase)
+  await dialog.getByRole('button', { name: 'Open' }).click()
+  await expect(dialog).toContainText('is not verified')
+  await expect(dialog).toContainText(/missing from the result: [1-9]/)
+  await expectAccessible(page)
+  expect(chinese(await dialog.innerText())).toEqual([])
+})
+
+/** Two open tabs on one vault, with a visit running in the first. */
+async function visitWithSecondTab(page: Page, context: BrowserContext) {
   await loadDemo(page)
   await enableLock(page)
   await unlock(page)
@@ -109,11 +232,49 @@ test('a visit that ends because another tab saved is there after unlocking', asy
   await second.goto('/')
   await unlock(second)
   await expectOpen(second)
-
   await page.locator('.field-node').first().focus()
   await page.keyboard.press('Enter')
   await page.getByRole('button', { name: /Enter 75s space/ }).click()
   await page.getByRole('button', { name: 'Come closer' }).click()
+  return second
+}
+
+test('a visit that ends because storage became unreadable is reported', async ({ page, context }) => {
+  const second = await visitWithSecondTab(page, context)
+  await second.evaluate(() => localStorage.setItem('tacitweave.state.v2', '{"version":9,"generation":1}'))
+  await expect(page.getByRole('heading', { name: 'This version cannot open the data' })).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('a record that had just ended here was not saved')
+  await expectAccessible(page)
+  expect(chinese(await page.locator('body').innerText())).toEqual([])
+})
+
+test('raw data with a held visit opens as one joined copy', async ({ page, context }) => {
+  const second = await visitWithSecondTab(page, context)
+  await second.getByRole('tab', { name: 'Relationship' }).click()
+  await second.locator('.field-user-link').first().dispatchEvent('click')
+  await expect(page.getByRole('heading', { name: 'App locked' })).toBeVisible()
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Export raw data (not decrypted)' }).click()
+  const raw = await readFile((await (await download).path())!, 'utf8')
+  await unlock(page)
+  await expectOpen(page)
+  await openSettings(page)
+  await importFile(page, raw)
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('combobox').locator('option').first()).toContainText('Current storage plus the records that could not be saved')
+  expect(chinese(await dialog.innerText())).toEqual([])
+  await dialog.getByRole('button', { name: 'Open' }).click()
+  await dialog.getByLabel('Passphrase or recovery key at the time of the export').fill(passphrase)
+  await dialog.getByRole('button', { name: 'Open' }).click()
+  // The visit, next to the records of the tab that saved first.
+  const preview = page.getByRole('alertdialog')
+  await expect(preview.getByRole('row', { name: /^Symbolic space sessions/ })).toContainText(/1$/)
+  await preview.getByRole('button', { name: 'Replace' }).click()
+  await expect(page.getByText(/Imported 2/)).toBeVisible()
+})
+
+test('a visit that ends because another tab saved is there after unlocking', async ({ page, context }) => {
+  const second = await visitWithSecondTab(page, context)
   await second.getByRole('tab', { name: 'Relationship' }).click()
   await second.locator('.field-user-link').first().dispatchEvent('click')
 

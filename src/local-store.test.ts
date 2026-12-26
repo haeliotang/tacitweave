@@ -241,7 +241,7 @@ describe.each(Object.keys(places))('storage state machine: %s', name => {
     add(store, 'deleted-too')
     const clearing = store.clear()
     expect(add(store, 'after')).toBe(false)
-    expect(await clearing).toEqual({ leftovers: [] })
+    expect(await clearing).toEqual({ leftovers: [], remnants: 'none' })
     expect(open(store)).toMatchObject({ kind: 'open', mode: 'plain' })
     expect(names(store)).toEqual([])
     expect(place.dump()).not.toMatch(/deleted|tacitweave-envelope/)
@@ -352,7 +352,7 @@ describe('unreadable data is never replaced', () => {
     expect(tauri.host.dump()).toBe(before)
     expect(JSON.parse(await later.exportRaw())).toMatchObject({ format: 'tacitweave-raw-state-v1', main: { envelope: tauri.host.envelope } })
     // Only an explicit deletion leads back to an empty store.
-    expect(await later.clear()).toEqual({ leftovers: [] })
+    expect(await later.clear()).toEqual({ leftovers: [], remnants: 'none' })
     expect(open(later)).toMatchObject({ kind: 'open', mode: 'plain' })
   })
 

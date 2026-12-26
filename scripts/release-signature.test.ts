@@ -22,7 +22,7 @@ const root = generateKeyPairSync('slh-dsa-sha2-128s').privateKey
 const algorithms = ['Ed25519', 'ML-DSA-65']
 interface Epoch { epoch: number; private: KeyObject[]; keys: Array<{ algorithm: string; publicKey: string }> }
 const newEpoch = (epoch: number): Epoch => {
-  const { directory, keys } = generateKeys(join(base, `keys-${epoch}`), { epoch })
+  const { directory, keys } = generateKeys(join(base, `keys-${epoch}`), { epoch, allowUnencrypted: true })
   return { epoch, keys, private: algorithms.map(name => createPrivateKey(readFileSync(join(directory, `epoch-${epoch}-${name.toLowerCase()}.private.pem`)))) }
 }
 const one = newEpoch(1)
@@ -252,6 +252,23 @@ describe('command line', () => {
     expect(existsSync('scripts/no-keys-here')).toBe(false)
   }, 30_000)
 
+  it('writes unencrypted private keys only when asked to by name', () => {
+    const out = join(base, 'plain-keys')
+    for (const which of [['--epoch', '1'], ['--recovery-root']]) {
+      const refused = run(['keygen', ...which, '--out', out])
+      expect(refused.status).toBe(2)
+      expect(refused.stderr).toMatch(/refusing to write unencrypted private keys/)
+      expect(existsSync(out)).toBe(false)
+    }
+    const both = run(['keygen', '--epoch', '1', '--out', out, '--allow-unencrypted', '--passphrase-stdin'], 'synthetic test passphrase')
+    expect(both.status).toBe(2)
+    expect(existsSync(out)).toBe(false)
+    const plain = run(['keygen', '--epoch', '1', '--out', out, '--allow-unencrypted'])
+    expect(plain.status).toBe(0)
+    expect(plain.stdout).toMatch(/warning: the private keys are not encrypted/)
+    expect(readFileSync(join(out, 'epoch-1-ed25519.private.pem'), 'utf8')).toMatch(/^-----BEGIN PRIVATE KEY-----/)
+  }, 60_000)
+
   it('never drops a check because its value is empty', () => {
     signRelease()
     const trust = join(base, 'empty-values-trust.json')
@@ -285,7 +302,7 @@ describe('command line', () => {
       expect(readFileSync(join(keys, name), 'utf8')).toContain('ENCRYPTED PRIVATE KEY')
       if (process.platform !== 'win32') expect(statSync(join(keys, name)).mode & 0o777).toBe(0o600)
     }
-    expect(run(['keygen', '--epoch', '1', '--out', keys]).status).toBe(1)
+    expect(run(['keygen', '--epoch', '1', '--out', keys, '--passphrase-stdin'], passphrase).status).toBe(1)
     ok(['authorize-keys', '--root-key', join(keys, 'recovery-root.private.pem'), '--action', 'introduce', '--epoch', '1', '--public', join(keys, 'epoch-1.public.json'), '--passphrase-stdin'])
     expect(ok(['status'])).toMatch(/epoch 1: active/)
     ok(['manifest', directory, '--version', version, '--commit', commit])

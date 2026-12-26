@@ -199,13 +199,28 @@ describe('deleting', () => {
     add(store, 'one')
     await store.save()
     tauri.host.leftovers = ['/data/familiweave.db']
-    expect(await store.clear()).toEqual({ leftovers: ['/data/familiweave.db'] })
+    expect(await store.clear()).toEqual({ leftovers: ['/data/familiweave.db'], remnants: 'none' })
     add(store, 'two')
     await store.save()
     tauri.host.fault = { at: 1, when: 'before', error: 'database_busy' }
     expect((await store.clear()).leftovers.join()).toContain('database_busy')
     // The records are still there, and are shown rather than hidden.
     expect(names(store)).toEqual(['two'])
+  })
+
+  it('says whether the current database still holds records, and never names it as a leftover', async () => {
+    const place = places.desktop()
+    const store = await place.open()
+    add(store, 'one')
+    await store.save()
+    tauri.host.clearFails = true
+    expect(await store.clear()).toEqual({ leftovers: [], remnants: 'records' })
+    expect(names(store)).toEqual(['one'])
+    Object.assign(tauri.host, { clearFails: false, vacuumFails: true })
+    expect(await store.clear()).toEqual({ leftovers: [], remnants: 'traces' })
+    expect(names(store)).toEqual([])
+    tauri.host.vacuumFails = false
+    expect(await store.clear()).toEqual({ leftovers: [], remnants: 'none' })
   })
 
   it('works on a locked vault without the passphrase', async () => {
@@ -215,7 +230,7 @@ describe('deleting', () => {
       const store = await place.open()
       add(store, 'one')
       await enable(store)
-      expect(await store.clear()).toEqual({ leftovers: [] })
+      expect(await store.clear()).toEqual({ leftovers: [], remnants: 'none' })
       expect(place.dump()).not.toContain('tacitweave-envelope')
       expect(names(await place.open())).toEqual([])
     }

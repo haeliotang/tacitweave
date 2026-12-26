@@ -39,12 +39,12 @@ src/
 
 | command | 用途 |
 | --- | --- |
-| `host_info` | 平台、版本、app data 目录、数据库路径、文件 API 边界（不是 OS 沙箱） |
+| `host_info` | 平台、版本、app data 目录、数据库路径、文件 API 边界（不是 OS 沙箱）、含有文件的旧位置（`old_places`，不需要打开数据库） |
 | `db_status` | SQLite 是否就绪、表数量、schema 版本 |
-| `load_state` | 读取代际、模式、明文快照、密文信封、不可读行的原文（`unreadableRows`）与未导入的旧位置（`unimported`） |
+| `load_state` | 读取代际、模式、明文快照、密文信封、不可读行的原文（`unreadableRows`）、无法核对的旧位置（`unimported`），以及最近一次清理的结果（`leftovers`、`remnants`） |
 | `commit_plain` | 写入明文快照；离开加密时在同一事务内删除密文 |
 | `commit_vault` | 写入密文信封，并在同一事务内删除全部明文行 |
-| `clear_state` | 删除数据库记录、`local-files` 与旧目录，返回仍未删除的路径 |
+| `clear_state` | 删除数据库记录、`local-files`、旧目录与旧 WebView 存储，返回仍未删除的旧路径，以及当前数据库是否已清空（`remnants`） |
 | `write_export` | 把导出内容写入“下载”目录，返回实际路径 |
 
 `commit_plain` 与 `commit_vault` 另有可选参数 `resolveConflict`；`leaveVault` 省略时为 `false`。`envelope` 是信封的 JSON 文本，不是对象。
@@ -60,14 +60,19 @@ src/
 | `invalid_envelope`、`invalid_<集合名>` | 提交的内容不符合格式 |
 | `revision_rollback` | 同一保险库的 `revision` 未增大或 `keyEpoch` 减小 |
 | `payload_too_large` | 明文超过 32 MiB，或信封超过相应的 Base64 长度加 64 KiB |
-| `legacy_migration_failed` | 旧数据库导入失败；不会改为打开空数据库，下次调用会重试 |
+| `legacy_migration_failed` | 旧数据库导入失败，而当前数据库不存在或从未写入过；不会改为打开空数据库，下次调用会重试。细节以失败的文件路径开头；全部旧位置见 `host_info` 的 `old_places`。把失败的文件移走后重试，会导入下一个有记录的旧数据库 |
 | `database_busy`、`disk_full`、`database_corrupt`、`database_error`、`file_error` | 数据库或文件错误 |
 | `invalid_export_name`、`export_name_exhausted`、`download_dir_unavailable` | 导出失败 |
 
 - **数据库**：app data 下的 `tacitweave.db`。明文在 `local_state`，信封与代际在 `vault_state`，其余在 `local_meta`。写入使用 `synchronous=FULL`、`secure_delete=ON`，在 macOS 上另用 `fullfsync`。
 - **权限**：在 Unix 上，数据目录为 0700，数据库、日志与导出文件为 0600，启动时修复旧权限。Windows 依赖 AppData 的用户 ACL，未单独验证。
-- **旧数据**：没有当前数据库时，从旧 bundle id 目录导入第一个有记录的数据库（复制、完整性检查、改名）。从未写入过的空数据库同样会导入。只导入一个，不合并其余的。启用加密时，只删除已逐条核对、全部记录都在当前数据库中的旧目录（连同旧标识的 WebView 存储）；其余的保留，并由 `unimported` 报告给界面。只有用户选择删除全部数据时才全部删除。不跟随符号链接。
-- **清理**：启用加密后的清理若被中断，会在下次启动或保存时继续；`leftovers` 列出仍存在的路径。
+- **旧数据导入**：当前数据库不存在或从未写入过（`local_state` 没有任何行）时，从旧 bundle id 目录中第一个有记录的数据库导入：先做完整性检查，再在一个事务里写入全部行并读回核对；旧文件不动。只导入一个，不合并其余的。七个集合都在但为空时不导入，因为 v0.1.5 在用户逐条删完后就是这个状态。
+- **旧数据清理**：启用加密时，只自动删除核对过的旧数据库文件（全部行都在当前数据库中，或没有记录）和不含任何文件的旧目录。WebView 存储的内容不解析；v0.1.x 忽略数据库写入错误，所以它可能比数据库更新。它与 `local-files`（旧版导出的备份）及旧目录中的其他文件一律保留，由 `unimported` 报告。它们仍是明文；用户可按路径自行删除，或用“删除全部本机数据”连同当前数据一起删除。
+- **常见升级**：从 v0.1.4 或 v0.1.5 开始使用的用户没有旧目录，只有存在 `local-files` 文件时才有提示。从 v0.1.0–v0.1.2 升到 v0.1.5 再升到本版的用户，会看到旧数据目录和旧 WebView 存储两个路径（macOS 为 `~/Library/Application Support/com.inceptless.familiweave` 与 `~/Library/WebKit/com.inceptless.familiweave`），有文件时另有 `local-files`。启用加密前后都会提示，直到这些位置被删除。
+- **符号链接**：旧数据库文件是链接时会读取它指向的数据库，但链接和目标都不删除，而是在 `leftovers` 中报告目标路径。旧位置本身是链接时保留并报告。例外是新旧位置互相链接、共用一个数据库的情况：指向当前数据库（或其目录）的链接、以及当前数据库实际所在的文件，都不是旧副本，不会被删除或报告；同一目录里的其他旧文件逐项报告。
+- **清理**：启用加密后的清理若被中断，会在下次启动或保存时继续；`leftovers` 列出应删除但仍存在的旧路径，不包含当前数据库。VACUUM 失败时由 `remnants: traces` 单独报告，界面说明这个文件是当前数据、不要删除；下次启动或保存时重试。`commit_vault` 清理后会重新核对，同时更新它返回的和之后 `load_state` 返回的 `unimported`。
+- **删除全部未能删净时**：立即列出仍存在的位置，之后与其他旧数据一样由 `unimported` 报告，不会在以后自动删除。当前数据库若是指向损坏文件的符号链接，只移除链接并新建数据库；链接目标不在旧位置时，报告其路径。
+- **导入失败时**：界面列出全部旧位置，提示先复制它们再删除；当前数据库此时是空的，不会让用户去复制它。“删除全部本机数据”的确认框会列出将一并删除的旧位置。
 - **导出**：只接受 ASCII 字母、数字、`-`、`_`、`.` 组成的 `.json` 或 `.txt` 文件名；重名时加数字后缀。macOS 可能会询问是否允许访问“下载”文件夹。
 - **限制**：SSD 残留、文件系统快照和系统备份中的旧明文无法由应用清除。
 - 没有暴露任意文件系统路径；没有 shell 插件。
@@ -124,7 +129,7 @@ pnpm tauri:dev
 - `pnpm build`：通过
 - `pnpm test`：51 项通过
 - `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml`：通过
-- `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`：33 项通过（2026-12-26，macOS），包括逐语句故障注入、并发实例、提交中途终止进程和 IPC 参数名
+- `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`：48 项通过（2026-12-27，macOS），包括逐语句故障注入、并发实例、提交中途终止进程和 IPC 参数名
 - `pnpm tauri:dev`：Vite 启动、Rust 编译完成；普通工作区权限下 WebKit 写入被拒绝。使用完整宿主权限重试后窗口进程成功启动，无 setup 错误。
 - `pnpm tauri:build --bundles app`：成功生成 `Tacitweave.app`（约 10.45 MiB；无 Developer ID 签名），并应用自定义 Tacitweave 图标。
 - `pnpm package:macos` 会构建、`strip -x`、ad-hoc 重签名并生成 zip；本机验证 app 约 8.4 MiB、zip 约 3.4 MB。

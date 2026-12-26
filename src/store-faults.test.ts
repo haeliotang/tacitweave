@@ -6,9 +6,10 @@ import { cryptoPolicy } from './crypto'
 import { FakeHost, tauri } from './fake-host.test-helper'
 import { completeSnapshot, localDatasetFromSnapshot, parseLocalDataset } from './local-dataset'
 import { LocalStore } from './local-store'
+import legacyVectors from './crypto/vectors/legacy-v0.1.5.json'
 import { createRevisit } from './continuity'
-import type { StateBackend } from './state-backend'
-import { add, enable, kind, motif, Memory, names, nextPassphrase, open, passphrase, places, policy, reopen, secret, type Place } from './store.test-helper'
+import { webStateKey, type StateBackend } from './state-backend'
+import { add, enable, handOverOnUnmount, kind, motif, Memory, names, nextPassphrase, open, passphrase, places, policy, problem, reopen, secret, settled, type Place } from './store.test-helper'
 
 vi.mock('@tauri-apps/api/core', async () => {
   const { tauri } = await import('./fake-host.test-helper')
@@ -17,13 +18,6 @@ vi.mock('@tauri-apps/api/core', async () => {
 
 vi.setConfig({ testTimeout: 60_000 })
 beforeEach(() => { tauri.host = new FakeHost() })
-
-/** Records that arrive while the workspace unmounts, as a running visit or capture does. */
-function handOverOnUnmount(store: LocalStore, name: string) {
-  let accepted: boolean | null = null
-  store.subscribe(() => { if (kind(store) !== 'open' && accepted === null) { accepted = false; accepted = add(store, name) } })
-  return () => accepted
-}
 
 describe.each(Object.keys(places))('faults: %s', name => {
   let place: Place
@@ -130,6 +124,106 @@ describe.each(Object.keys(places))('faults: %s', name => {
     add(first, 'visit')
     await first.save()
     expect(names(await place.open())).toEqual(['visit'])
+  })
+
+  it('a visit that ends because storage became unreadable is reported', async () => {
+    const first = await vault()
+    const accepted = handOverOnUnmount(first, 'visit')
+    const newer = JSON.stringify({ version: 3, generation: 9 })
+    if (name === 'web') place.storage.values.set(webStateKey, newer)
+    else tauri.invoke = () => Promise.reject('database_corrupt')
+    await first.externalChange()
+    expect(accepted()).toBe(true)
+    expect(problem(first)).toMatchObject({ kind: 'problem', reason: name === 'web' ? 'unsupported' : 'corrupt', missed: true })
+    if (name === 'web') expect(place.storage.values.get(webStateKey)).toBe(newer)
+  })
+
+  it.each(['disable', 'fail'])('a visit accepted while the reload does not end locked is reported: %s', async how => {
+    const first = await vault()
+    const second = await place.open()
+    await second.unlock(secret())
+    add(second, 'two')
+    await second.save()
+    const accepted = handOverOnUnmount(first, 'visit')
+    const { backend } = (first as unknown as { options: { backend: StateBackend } }).options
+    let loads = 0
+    const load = backend.load.bind(backend)
+    // The first load finds the vault; by the second one the other window has gone on.
+    const spy = vi.spyOn(backend, 'load').mockImplementation(async () => {
+      if ((loads += 1) === 1) return load()
+      if (how === 'fail') throw new Error('unreadable')
+      if (loads === 2) await second.disableVault(passphrase)
+      return load()
+    })
+    await first.externalChange()
+    spy.mockRestore()
+    expect(accepted()).toBe(true)
+    expect(first.getState()).toMatchObject({ kind: how === 'fail' ? 'problem' : 'open', missed: true })
+  })
+
+  it('a window whose setup is cancelled, or fails, catches up with what another window saved meanwhile', async () => {
+    for (const mode of ['plain', 'vault']) for (const fails of [false, true]) {
+      tauri.host = new FakeHost()
+      place = places[name]()
+      const first = mode === 'vault' ? await vault() : await place.open()
+      const setup = await first.prepareVault(nextPassphrase, passphrase)
+      const second = await reopen(place, secret())
+      add(second, 'from b')
+      await second.save()
+      await first.externalChange()
+      if (fails) await expect(setup.commit()).rejects.toMatchObject({ code: 'generation_conflict' })
+      setup.cancel()
+      await settled(first)
+      if (mode === 'vault') {
+        expect(kind(first)).toBe('locked')
+        await first.unlock(secret())
+      }
+      add(first, 'later')
+      await first.save()
+      expect(names(await reopen(place, secret()))).toEqual([...mode === 'vault' ? ['one'] : [], 'from b', 'later'].sort())
+    }
+  })
+
+  it('an unfinished recovery is forgotten once the passphrase opened the records', async () => {
+    const store = await place.open()
+    add(store, 'one')
+    const recoveryKey = await enable(store)
+    expect(await store.unlock({ kind: 'recovery', value: recoveryKey })).toBe('new-passphrase')
+    const abandoned = await store.prepareVault('abandoned horse 9')
+    expect(await store.unlock(secret())).toBe('open')
+    await expect(abandoned.commit()).rejects.toMatchObject({ code: 'cancelled' })
+    add(store, 'new')
+    await store.save()
+    await enable(store, nextPassphrase, passphrase)
+    expect(names(store)).toEqual(['new', 'one'])
+    expect(names(await reopen(place, secret(nextPassphrase)))).toEqual(['new', 'one'])
+  })
+
+  it('refuses an import while the records are not open', async () => {
+    const next = completeSnapshot({ motifs: [motif('imported')] })
+    place.storage.values.set('tacitweave.encrypted-state.v1', JSON.stringify(legacyVectors.state.payload))
+    const old = await place.open()
+    expect(old.getState()).toMatchObject({ kind: 'locked', form: 'legacy' })
+    const before = place.dump()
+    await expect(old.replace(next)).rejects.toMatchObject({ code: 'locked' })
+    expect(place.dump()).toBe(before)
+    await old.clear()
+    const store = await vault()
+    await store.lock()
+    const sealed = place.dump()
+    await expect(store.replace(next)).rejects.toMatchObject({ code: 'locked' })
+    expect(place.dump()).toBe(sealed)
+  })
+
+  it('a record accepted while an import is written stays', async () => {
+    const store = await vault()
+    const importing = store.replace(completeSnapshot({ motifs: [motif('imported')] }))
+    await Promise.resolve()
+    expect(add(store, 'meanwhile')).toBe(true)
+    await importing
+    await store.save()
+    expect(names(store)).toEqual(['imported', 'meanwhile'])
+    expect(names(await reopen(place, secret()))).toEqual(['imported', 'meanwhile'])
   })
 
   it('a lock request during the last step of a recovery is honoured', async () => {
@@ -308,11 +402,39 @@ describe('desktop faults', () => {
   it('shows old copies that nobody imported', async () => {
     tauri.host.unimported = ['/data/com.iceptless.tacitweave']
     const store = await place.open()
-    expect(open(store).unimported).toEqual(['/data/com.iceptless.tacitweave'])
+    expect(open(store).residue.unimported).toEqual(['/data/com.iceptless.tacitweave'])
     add(store, 'one')
     await enable(store)
     await store.unlock(secret())
-    expect(open(store)).toMatchObject({ leftovers: [], unimported: ['/data/com.iceptless.tacitweave'] })
+    expect(open(store)).toMatchObject({ residue: { leftovers: [], unimported: ['/data/com.iceptless.tacitweave'], remnants: 'none' } })
+    // The host looks again with every vault write that cleans up.
+    tauri.host.unimported = []
+    add(store, 'two')
+    await store.save()
+    expect(open(store).residue.unimported).toEqual([])
+  })
+})
+
+describe('what is left after encryption', () => {
+  it('is known in the same session, also when the reply was lost, and after a restart', async () => {
+    const place = places.desktop()
+    const store = await place.open()
+    add(store, 'one')
+    Object.assign(tauri.host, { vacuumFails: true, leftovers: ['/data/familiweave.db'], unimported: ['/data/local-files'] })
+    const setup = await store.prepareVault(passphrase)
+    tauri.host.fault = { at: 1, when: 'after' }
+    await setup.commit()
+    await store.unlock(secret())
+    const residue = { leftovers: ['/data/familiweave.db'], unimported: ['/data/local-files'], remnants: 'traces' }
+    expect(open(store).residue).toEqual(residue)
+    const later = await place.open()
+    await later.unlock(secret())
+    expect(open(later).residue).toEqual(residue)
+    // The next save tries again.
+    Object.assign(tauri.host, { vacuumFails: false, leftovers: [], unimported: [] })
+    add(later, 'two')
+    await later.save()
+    expect(open(later).residue).toEqual({ leftovers: [], unimported: [], remnants: 'none' })
   })
 })
 
@@ -327,7 +449,7 @@ describe('web upgrade without enough space', () => {
     expect(open(store).save).toMatchObject({ kind: 'failed', error: { code: 'quota_old_copy' } })
     await expect(store.save()).rejects.toMatchObject({ code: 'quota_old_copy' })
     const exported = JSON.stringify(localDatasetFromSnapshot(store.current()))
-    expect(await store.clear()).toEqual({ leftovers: [] })
+    expect(await store.clear()).toEqual({ leftovers: [], remnants: 'none' })
     await store.replace(completeSnapshot(parseLocalDataset(exported)))
     expect(open(store).save.kind).toBe('saved')
     expect((await place.open()).current().motifs).toHaveLength(11_000)
@@ -354,3 +476,20 @@ describe('halves of split characters', () => {
 })
 
 it('uses the shipped policy only where the tests say so', () => expect(policy.defaultSuite).toBe(cryptoPolicy.defaultSuite))
+
+it('web: numbers do not repeat when the marker of a deletion could not be written', async () => {
+  const place = places.web()
+  const first = await place.open()
+  add(first, 'old')
+  await first.save()
+  const second = await place.open()
+  // The value is removed, but the one that says so is refused.
+  place.storage.failAt = 2
+  await second.clear()
+  expect(place.storage.values.has(webStateKey)).toBe(false)
+  add(second, 'new')
+  await second.save()
+  add(first, 'stale')
+  await expect(first.save()).rejects.toMatchObject({ code: 'generation_conflict' })
+  expect(names(await place.open())).toEqual(['new'])
+})

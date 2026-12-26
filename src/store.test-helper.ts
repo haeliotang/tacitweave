@@ -45,6 +45,19 @@ export const names = (store: LocalStore) => store.current().motifs.map(entry => 
 export const open = (store: LocalStore) => store.getState() as Extract<StoreState, { kind: 'open' }>
 export const problem = (store: LocalStore) => store.getState() as Extract<StoreState, { kind: 'problem' }>
 
+/** Records that arrive while the workspace unmounts, as a running visit or capture does. */
+export function handOverOnUnmount(store: LocalStore, name: string) {
+  let accepted: boolean | null = null
+  store.subscribe(() => { if (kind(store) !== 'open' && accepted === null) { accepted = false; accepted = add(store, name) } })
+  return () => accepted
+}
+
+/** Waits for everything the store has queued, including what those operations queue. */
+export async function settled(store: LocalStore) {
+  const running = store as unknown as { queue: Promise<unknown> }
+  for (let last: unknown = null; last !== running.queue;) await (last = running.queue)
+}
+
 /** One place that holds state, seen by any number of windows. */
 export interface Place {
   storage: Memory

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { readFileSync } from 'node:fs'
+import { generateKeyPairSync } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { cryptoPolicy, passphrasePolicy } from '../src/crypto/policy'
 // @ts-expect-error plain JavaScript without type declarations
@@ -19,9 +21,11 @@ const tree = (): Record<string, string> => ({
   'rust/Cargo.lock': '[[package]]\nname = "serde"\nversion = "1.0.230"\n\n[[package]]\nname = "sha2"\nversion = "0.10.9"\n',
 })
 const library = (name: string, version: string, lock: string) => ({ type: 'library', 'bom-ref': name, name, version, properties: [{ name: 'tacitweave:lockfile', value: lock }] })
+// Everything that the checker allows in provider.ts.
+const providerAssets = ['alg/sha-256', 'alg/aes-256-gcm', 'alg/argon2id', 'alg/hkdf-sha-256', 'alg/hmac-sha-256']
 const inventory = () => ({
-  cbom: { components: [{ type: 'cryptographic-asset', 'bom-ref': 'alg/sha-256', name: 'SHA-256' }, library('@noble/hashes', '2.5.1', 'pnpm-lock.yaml'), library('sha2', '0.10.9', 'rust/Cargo.lock')] },
-  tacitweave: { policy: structuredClone(realInventory.tacitweave.policy), usages: [{ id: 'vault', assets: ['alg/sha-256'], locations: ['src/crypto/provider.ts'] }] },
+  cbom: { components: [...providerAssets.map(name => ({ type: 'cryptographic-asset', 'bom-ref': name, name })), library('@noble/hashes', '2.5.1', 'pnpm-lock.yaml'), library('sha2', '0.10.9', 'rust/Cargo.lock')] },
+  tacitweave: { policy: structuredClone(realInventory.tacitweave.policy), usages: [{ id: 'vault', assets: [...providerAssets], locations: ['src/crypto/provider.ts'] }] },
 })
 const withFile = (path: string, text: string) => checkInventory({ ...tree(), [path]: text }, inventory())
 
@@ -96,6 +100,53 @@ it.each([
 
 it('accepts the two public crypto modules', () => {
   expect(withFile('src/x.ts', "import { openEnvelope } from './crypto/index'\nimport { sealFrame } from './crypto/bridge-auth'")).toEqual([])
+})
+
+describe('algorithms allowed for a file and the inventory usages there', () => {
+  // Only the inventory is under test, so the listed files can be empty.
+  const problems = (change: (usage: { id: string; assets: string[] }) => void) => {
+    const changed = structuredClone(realInventory)
+    changed.tacitweave.usages.forEach(change)
+    const files = Object.fromEntries(changed.tacitweave.usages.flatMap((usage: { locations: string[] }) => usage.locations).map((path: string) => [path, '']))
+    return checkInventory({ ...files, 'src/crypto/policy.ts': policyText }, changed).filter((problem: string) => !/not locked/.test(problem))
+  }
+  it('accepts the real inventory', () => {
+    expect(problems(() => {})).toEqual([])
+  })
+  it.each([
+    ['scripts/release-signature.mjs', 'aes-256-cbc', 'alg/aes-256-cbc'],
+    ['scripts/release-signature.mjs', 'aes-256-cbc', 'alg/pbkdf2-hmac-sha-256-2048'],
+    ['src/crypto/legacy.ts', 'PBKDF2', 'alg/pbkdf2-hmac-sha-256'],
+    ['scripts/make-updater-manifest.mjs', 'blake2b512', 'alg/blake2b-512'],
+    ['rust/crates/tacitweave-ops/src/capture.rs', 'sha2', 'alg/sha-256'],
+  ])('%s: %s needs %s', (path, name, asset) => {
+    expect(problems(usage => { usage.assets = usage.assets.filter(value => value !== asset) })).toContain(`${path}: may use ${name}, but no inventory usage there lists ${asset}`)
+  })
+  it('does not accept a component that only a usage elsewhere lists', () => {
+    expect(problems(usage => { if (usage.id === 'updater-signature') usage.assets = ['alg/blake2b-512'] }))
+      .toEqual(['scripts/make-updater-manifest.mjs: may use Ed25519, but no inventory usage there lists alg/ed25519'])
+  })
+  it('lists the encryption of the release keys in both usages and in the policy', () => {
+    for (const id of ['release-signature', 'release-recovery-root']) {
+      expect(realInventory.tacitweave.usages.find((usage: { id: string }) => usage.id === id).assets, id).toEqual(expect.arrayContaining(['alg/aes-256-cbc', 'alg/pbkdf2-hmac-sha-256-2048']))
+    }
+    expect(readFileSync('security/CRYPTO-POLICY.md', 'utf8')).toMatch(/PEM.*PBKDF2-HMAC-SHA256 2048 次 \+ AES-256-CBC/)
+  })
+  it('records the encryption that Node.js really uses for a PEM file', () => {
+    const { privateKey } = generateKeyPairSync('ed25519')
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: 'synthetic test passphrase' }) as string
+    const der = Buffer.from(pem.replace(/-----[^-]+-----|\s/g, ''), 'base64').toString('hex')
+    // INTEGER 2048; then the object ids of hmacWithSHA256 and aes-256-cbc.
+    for (const part of ['02020800', '06082a864886f70d0209', '060960864801650304012a']) expect(der).toContain(part)
+  })
+})
+
+it('marks the parts of the old schema document that end with v0.1.5', () => {
+  const text = readFileSync('docs/research/data-schema-v2.md', 'utf8')
+  const outdated = text.split(/^## /m).filter(section => /PBKDF2|PIN/.test(section))
+  expect(outdated.map(section => section.split('\n')[0])).toEqual(['SQLite', '导出与删除'])
+  for (const section of [text.split(/^## /m)[0], ...outdated]) expect(section).toMatch(/^> \*\*\d{4}-\d\d-\d\d 注.*只适用于 v0\.1\.5 及更早版本/m)
+  for (const [, link] of text.matchAll(/\]\(([^)]+)\)/g)) expect(existsSync(join('docs/research', link)), link).toBe(true)
 })
 
 describe('allowed names in the files that may call primitives', () => {

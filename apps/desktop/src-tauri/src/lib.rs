@@ -20,6 +20,8 @@ struct HostInfo {
     app_data_dir: String,
     database_path: String,
     sandbox: String,
+    /// Old places that hold files, whether or not they were imported.
+    old_places: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -46,6 +48,7 @@ fn host_info(app: tauri::AppHandle, store: State<'_, Store>) -> HostInfo {
         app_data_dir: store.locations.data.to_string_lossy().into_owned(),
         database_path: store.locations.database().to_string_lossy().into_owned(),
         sandbox: "app-data-api-only".into(),
+        old_places: store.locations.occupied_old_places(),
     }
 }
 

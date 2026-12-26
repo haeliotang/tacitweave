@@ -13,7 +13,7 @@ import { dateLabel, localizedLabel, WorkspaceHeader } from './shell-parts'
 import './continuity.css'
 import { createRelationshipTrigger, type RelationshipInput } from './relationship'
 import { createRelationshipRevisit, type RelationshipRevisitInput } from './relationship-continuity'
-import { createLocalStore, type LocalStore, type StoreState } from './local-store'
+import { createLocalStore, type ClearResult, type LocalStore, type StoreState } from './local-store'
 import { completeSnapshot, snapshotHasData } from './local-dataset'
 import { useLanguage, type Language } from './i18n'
 import { sourceUrl } from './source-link'
@@ -31,6 +31,7 @@ const FieldView = lazy(() => import('./field-view').then(module => ({ default: m
 const TimelineRail = lazy(() => import('./field-view').then(module => ({ default: module.TimelineRail })))
 const LockScreen = lazy(() => import('./app-lock-view').then(module => ({ default: module.LockScreen })))
 const StorageNotices = lazy(() => import('./storage-notices').then(module => ({ default: module.StorageNotices })))
+const ClearedNotice = lazy(() => import('./storage-notices').then(module => ({ default: module.ClearedNotice })))
 const ProblemScreen = lazy(() => import('./app-lock-view').then(module => ({ default: module.ProblemScreen })))
 const AppLockSettings = lazy(() => import('./app-lock-view').then(module => ({ default: module.AppLockSettings })))
 const SomaticEntry = lazy(() => import('./somatic-entry').then(module => ({ default: module.SomaticEntry })))
@@ -120,7 +121,7 @@ export function DesktopShell() {
   const [autoLockMs, setAutoLockMs] = useState(() => typeof window === 'undefined' ? 0 : loadAutoLockMs(window.localStorage))
   const [host, setHost] = useState<HostInfo | null>(null)
   const [db, setDb] = useState<DbStatus | null>(null)
-  const [cleared, setCleared] = useState<string[] | null>(null)
+  const [cleared, setCleared] = useState<ClearResult | null>(null)
 
   useEffect(() => { void store?.load() }, [store])
   useEffect(() => {
@@ -143,15 +144,12 @@ export function DesktopShell() {
   }
   const clear = () => {
     setCleared(null)
-    void store.clear().then(result => setCleared(result.leftovers))
+    void store.clear().then(setCleared)
   }
   const loading = <div className="store-loading" role="status"><p>{state.kind === 'loading' && state.reason === 'locking' ? t('正在保存并锁定…') : state.kind === 'loading' && state.reason === 'clearing' ? t('正在删除…') : t('正在读取本机数据…')}</p></div>
 
   return <>
-    {cleared && <div className={`storage-notice global ${cleared.length ? 'failed' : ''}`} role={cleared.length ? 'alert' : 'status'}>
-      <p>{cleared.length ? <>{t('没有完全删除。这些位置仍有数据：')} <code>{cleared.join(' · ')}</code></> : t('已删除全部本机数据')}</p>
-      <button type="button" className="quiet small" onClick={() => setCleared(null)}>{t('关闭')}</button>
-    </div>}
+    {cleared && <Suspense fallback={null}><ClearedNotice result={cleared} onClose={() => setCleared(null)} /></Suspense>}
     {state.kind === 'open'
       ? <Workspace store={store} state={state} host={host} db={db} autoLockMs={autoLockMs} onAutoLockChange={updateAutoLock} onClear={clear} />
       : state.kind === 'loading' ? loading
@@ -291,7 +289,9 @@ function Workspace({ store, state, host, db, autoLockMs, onAutoLockChange, onCle
     setFieldLens('relations')
   }
 
-  const hasNotice = state.save.kind === 'failed' || state.rejected !== null || state.leftovers.length > 0 || state.unimported.length > 0 || state.snapshot.quarantine.length > 0
+  const { leftovers, unimported, remnants } = state.residue
+  const hasResidue = leftovers.length + unimported.length > 0 || remnants !== 'none'
+  const hasNotice = state.save.kind === 'failed' || state.rejected !== null || state.missed || hasResidue || state.snapshot.quarantine.length > 0
   const navView = view === 'motif' || view === 'space' ? 'field' : view === 'research' ? 'settings' : view
 
   const topTabs = view === 'field'
@@ -404,7 +404,7 @@ function Workspace({ store, state, host, db, autoLockMs, onAutoLockChange, onCle
                   <div className="actions"><a className="quiet" href={sourceUrl} target="_blank" rel="noreferrer">{t('查看源码')}</a></div>
                 </div>
                 <Suspense fallback={null}><UpdatePanel hostVersion={host?.app_version ?? null} /></Suspense>
-                <Suspense fallback={null}><AppLockSettings store={store} enabled={state.mode === 'vault'} autoLockMs={autoLockMs} onAutoLockChange={onAutoLockChange} /></Suspense>
+                <Suspense fallback={null}><AppLockSettings store={store} state={state} autoLockMs={autoLockMs} onAutoLockChange={onAutoLockChange} /></Suspense>
                 <Suspense fallback={null}><LocalDataPanel snapshot={state.snapshot} onImport={next => store.replace(completeSnapshot(next))} onClear={onClear} onRetractSignal={retractSignalSession} onRetractCapture={retractCapture} onRetractSymbolic={retractSymbolicSession} /></Suspense>
               </>}
             </>}

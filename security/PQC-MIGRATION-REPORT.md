@@ -22,7 +22,7 @@ SPDX-License-Identifier: CC-BY-4.0
 
 - **移除**：以 PBKDF2 加密新数据；以 PIN 直接作为数据密钥的来源。
 - **替换**：PBKDF2 → Argon2id；明文 token → HKDF + HMAC-SHA256 双向认证。
-- **保留**：AES-256-GCM、SHA-256。PBKDF2 只用于读取 v0.1.5 数据。
+- **保留**：AES-256-GCM、SHA-256。PBKDF2 用于读取 v0.1.5 数据；另外，离线发布私钥的加密 PEM 文件也用它（2048 次迭代，派生较弱，见[策略](CRYPTO-POLICY.md)）。
 - **新增**：HKDF-SHA256、HMAC-SHA256、ML-DSA-65、Ed25519、SLH-DSA-SHA2-128s。
 
 ## 3. 标准（2026-12-26 核对）

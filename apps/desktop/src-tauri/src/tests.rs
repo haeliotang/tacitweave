@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use crate::{
     files::{self, Locations, MAX_EXPORT_BYTES},
-    storage::{Cleaned, LoadedState, MAX_ENVELOPE_BYTES, MAX_PLAINTEXT_BYTES, Mode, Store},
+    storage::{
+        Cleaned, LoadedState, MAX_ENVELOPE_BYTES, MAX_PLAINTEXT_BYTES, Mode, Remnants, Store,
+    },
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -139,6 +141,7 @@ fn dump(connection: &Connection) -> Vec<String> {
 
 fn clean(result: Cleaned) -> i64 {
     assert_eq!(result.leftovers, Vec::<String>::new());
+    assert_eq!(result.remnants, Remnants::None);
     result.generation
 }
 
@@ -192,7 +195,7 @@ fn serialises_the_documented_field_names() {
     );
     assert_eq!(
         serde_json::to_value(store.load().unwrap()).unwrap(),
-        json!({ "generation": 0, "mode": "legacy-encrypted", "snapshot": null, "envelope": null, "legacyEncrypted": LEGACY, "unreadableKeys": [], "unreadableRows": [], "unimported": [] })
+        json!({ "generation": 0, "mode": "legacy-encrypted", "snapshot": null, "envelope": null, "legacyEncrypted": LEGACY, "unreadableKeys": [], "unreadableRows": [], "unimported": [], "leftovers": [], "remnants": "none" })
     );
 }
 
@@ -777,9 +780,18 @@ fn a_killed_process_leaves_one_whole_state() {
     println!("last generation {last}, killed with a hot journal {hot_journals} times");
 }
 
+fn write_file(path: PathBuf, text: &str) -> PathBuf {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, text).unwrap();
+    path
+}
+
+fn text(path: &Path) -> String {
+    path.to_str().unwrap().to_string()
+}
+
 fn write_legacy(sandbox: &Sandbox) {
-    fs::create_dir_all(sandbox.legacy().join("local-files")).unwrap();
-    fs::write(sandbox.legacy().join("local-files/export.json"), "{}").unwrap();
+    fs::create_dir_all(sandbox.legacy()).unwrap();
     v015_save(
         &Connection::open(sandbox.legacy().join("familiweave.db")).unwrap(),
         "legacy",
@@ -797,8 +809,8 @@ fn legacy_database_is_imported_and_kept_until_the_vault() {
     assert!(sandbox.legacy().join("familiweave.db").exists());
     assert!(!sandbox.data().join("tacitweave.db.migrating").exists());
 
+    // Nothing in these places can be lost, because they hold no files.
     fs::create_dir_all(sandbox.data().join("local-files")).unwrap();
-    fs::write(sandbox.data().join("local-files/export.json"), "{}").unwrap();
     assert_eq!(state.unimported, Vec::<String>::new());
     clean(
         store
@@ -831,7 +843,7 @@ fn a_second_legacy_database_is_reported_and_never_deleted_unseen() {
         .join("support/com.iceptless.tacitweave/tacitweave.db");
     let second = write_database(path.clone(), "SECOND-ONLY-COPY");
     let web = sandbox.0.join("webkit/com.iceptless.tacitweave");
-    fs::create_dir_all(&web).unwrap();
+    write_file(web.join("localstorage.sqlite3"), "synthetic");
     let kept = [second, web.to_str().unwrap().to_string()];
     let before = fs::read(&path).unwrap();
     let store = sandbox.store();
@@ -852,16 +864,6 @@ fn a_second_legacy_database_is_reported_and_never_deleted_unseen() {
 #[test]
 fn a_database_that_was_never_written_still_receives_the_legacy_records() {
     let sandbox = Sandbox::new();
-    // v0.1.5 left this after a migration error, and may have saved empty lists.
-    fs::create_dir_all(sandbox.data()).unwrap();
-    v015_save(&sandbox.raw(), "x");
-    sandbox
-        .raw()
-        .execute(
-            "UPDATE local_state SET value = '[]' WHERE key = 'motifs'",
-            [],
-        )
-        .unwrap();
     let early = sandbox.store();
     assert_eq!(early.load().unwrap().generation, 0);
     write_legacy(&sandbox);
@@ -877,6 +879,135 @@ fn a_database_that_was_never_written_still_receives_the_legacy_records() {
     );
     clean(store.commit_vault(1, &envelope("v", 1, 1), false).unwrap());
     assert!(!sandbox.legacy().exists());
+}
+
+/// v0.1.5 leaves empty collections after the last record was deleted by hand.
+#[test]
+fn records_that_were_deleted_one_by_one_do_not_come_back() {
+    let sandbox = Sandbox::new();
+    write_legacy(&sandbox);
+    fs::create_dir_all(sandbox.data()).unwrap();
+    v015_save(&sandbox.raw(), "x");
+    put(&sandbox.raw(), "motifs", "[]");
+    let store = sandbox.store();
+    let state = store.load().unwrap();
+    assert_eq!(state.snapshot.unwrap()["motifs"], json!([]));
+    assert_eq!(state.unimported, [text(&sandbox.legacy())]);
+    clean(store.commit_vault(0, &envelope("v", 1, 1), false).unwrap());
+    assert!(sandbox.legacy().join("familiweave.db").exists());
+}
+
+/// A user who began with v0.1.2, went on with v0.1.5 and now opens this version.
+#[test]
+fn the_usual_upgrade_keeps_and_reports_what_cannot_be_compared() {
+    for (current, database_stays) in [("edited since", true), ("legacy", false)] {
+        let sandbox = Sandbox::new();
+        write_legacy(&sandbox);
+        let backup = write_file(sandbox.legacy().join("local-files/backup.json"), "BACKUP");
+        let copy = write_file(sandbox.data().join("local-files/backup.json"), "BACKUP");
+        let web = write_file(
+            sandbox.web().join("WebsiteData/localstorage.sqlite3"),
+            "NEWER",
+        );
+        v015_save(&sandbox.raw(), current);
+        let expected = [
+            text(&sandbox.legacy()),
+            text(&sandbox.data().join("local-files")),
+            text(&sandbox.web()),
+        ];
+        let store = sandbox.store();
+        let state = store.load().unwrap();
+        assert_eq!(first_name(&state), current);
+        assert_eq!(state.unimported, expected);
+        clean(store.commit_vault(0, &envelope("v", 1, 1), false).unwrap());
+        // Records that were compared are gone, everything else is still reported.
+        let database = sandbox.legacy().join("familiweave.db");
+        assert_eq!(database.exists(), database_stays);
+        for (path, content) in [(&backup, "BACKUP"), (&copy, "BACKUP"), (&web, "NEWER")] {
+            assert_eq!(fs::read_to_string(path).unwrap(), content);
+        }
+        assert_eq!(store.load().unwrap().unimported, expected);
+        drop(store);
+        let store = sandbox.store();
+        assert_eq!(store.load().unwrap().unimported, expected);
+        // The way to remove them all.
+        clean(store.clear().unwrap());
+        assert!(!sandbox.legacy().exists() && !sandbox.web().exists() && !copy.exists());
+        assert!(sandbox.store().load().unwrap().unimported.is_empty());
+    }
+}
+
+/// v0.1.2 ignored a failed database write and kept only the WebView copy.
+#[test]
+fn an_empty_legacy_database_says_nothing_about_the_files_beside_it() {
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(sandbox.legacy()).unwrap();
+    Connection::open(sandbox.legacy().join("familiweave.db"))
+        .unwrap()
+        .execute_batch("CREATE TABLE local_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .unwrap();
+    let web = write_file(sandbox.web().join("localstorage.sqlite3"), "WEB-ONLY-COPY");
+    let store = sandbox.store();
+    let state = store.load().unwrap();
+    assert_eq!(state.mode, Mode::Empty);
+    assert_eq!(state.unimported, [text(&sandbox.web())]);
+    clean(store.commit_vault(0, &envelope("v", 1, 1), false).unwrap());
+    assert_eq!(fs::read_to_string(web).unwrap(), "WEB-ONLY-COPY");
+    assert!(!sandbox.legacy().exists());
+}
+
+#[test]
+fn a_row_that_is_not_text_never_blocks_opening_or_importing() {
+    let damage = |connection: &Connection| {
+        connection
+            .execute(
+                "UPDATE local_state SET value = CAST(x'5bff31' AS TEXT) WHERE key = 'signals'",
+                [],
+            )
+            .unwrap();
+    };
+    let sandbox = Sandbox::new();
+    write_legacy(&sandbox);
+    fs::create_dir_all(sandbox.data()).unwrap();
+    v015_save(&sandbox.raw(), "current");
+    damage(&sandbox.raw());
+    let state = sandbox.store().load().unwrap();
+    assert_eq!(first_name(&state), "current");
+    assert_eq!(state.unreadable_rows[0].value, "5bff31");
+    assert_eq!(state.unimported, [text(&sandbox.legacy())]);
+
+    // Imported as stored, so that an export of the raw data is complete.
+    let sandbox = Sandbox::new();
+    write_legacy(&sandbox);
+    damage(&Connection::open(sandbox.legacy().join("familiweave.db")).unwrap());
+    let state = sandbox.store().load().unwrap();
+    assert_eq!(first_name(&state), "legacy");
+    assert_eq!(state.unreadable_rows[0].value, "5bff31");
+    assert_eq!(state.unimported, Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_target_of_a_linked_legacy_database_is_reported() {
+    let sandbox = Sandbox::new();
+    write_legacy(&sandbox);
+    let link = sandbox.legacy().join("familiweave.db");
+    let target = sandbox.0.join("real.db");
+    fs::rename(&link, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let expected = [text(&fs::canonicalize(&target).unwrap())];
+    let store = sandbox.store();
+    assert_eq!(first_name(&store.load().unwrap()), "legacy");
+    // Reported until the user removes it, also by a save and by "delete everything".
+    let result = store.commit_vault(1, &envelope("v", 1, 1), false).unwrap();
+    assert_eq!(result.leftovers, expected);
+    // Also when it is read again, and after a restart.
+    assert_eq!(store.load().unwrap().leftovers, expected);
+    assert_eq!(sandbox.store().load().unwrap().leftovers, expected);
+    let result = store.commit_vault(2, &envelope("v", 1, 2), false).unwrap();
+    assert_eq!(result.leftovers, expected);
+    assert_eq!(store.clear().unwrap().leftovers, expected);
+    assert!(target.exists());
 }
 
 #[test]
@@ -903,7 +1034,10 @@ fn a_legacy_database_that_differs_or_changed_is_kept() {
     v015_save(&Connection::open(&path).unwrap(), "written later");
     clean(store.commit_vault(1, &envelope("v", 1, 1), false).unwrap());
     assert!(path.exists());
-    assert_eq!(sandbox.store().load().unwrap().unimported.len(), 1);
+    // Known in the same session, not only after a restart.
+    let expected = [text(&sandbox.legacy())];
+    assert_eq!(store.load().unwrap().unimported, expected);
+    assert_eq!(sandbox.store().load().unwrap().unimported, expected);
 }
 
 #[test]
@@ -960,9 +1094,193 @@ fn failed_import_is_an_error_and_can_be_retried() {
         assert!(store.commit_plain(0, &snapshot("a"), false, false).is_err());
         assert!(!sandbox.data().join("tacitweave.db").exists());
     }
+    // The same when an earlier start left a database without any row.
+    fs::remove_file(&source).unwrap();
+    assert_eq!(store.load().unwrap().mode, Mode::Empty);
+    fs::write(&source, "not a database".repeat(100)).unwrap();
+    let store = sandbox.store();
+    assert!(
+        store
+            .load()
+            .unwrap_err()
+            .starts_with("legacy_migration_failed")
+    );
+    assert!(store.commit_plain(0, &snapshot("a"), false, false).is_err());
     fs::remove_file(&source).unwrap();
     write_legacy(&sandbox);
     assert_eq!(store.load().unwrap().mode, Mode::Plain);
+}
+
+#[test]
+fn a_failed_import_names_the_file_and_every_old_place_and_goes_on_without_it() {
+    let sandbox = Sandbox::new();
+    // An earlier start left a current database without any row.
+    assert_eq!(sandbox.store().load().unwrap().mode, Mode::Empty);
+    let damaged = write_file(sandbox.legacy().join("familiweave.db"), "not a database");
+    let second = sandbox.0.join("support/com.iceptless.familiweave");
+    write_database(second.join("familiweave.db"), "SECOND");
+    write_file(sandbox.web().join("localstorage.sqlite3"), "synthetic");
+    write_file(sandbox.data().join("local-files/backup.json"), "synthetic");
+    fs::create_dir_all(sandbox.0.join("webkit/com.iceptless.tacitweave")).unwrap();
+    let store = sandbox.store();
+    let error = store.load().unwrap_err();
+    assert!(
+        error.starts_with(&format!("legacy_migration_failed: {}: ", text(&damaged))),
+        "{error}"
+    );
+    // What the user has to copy before deleting everything. An empty directory is not listed.
+    assert_eq!(
+        store.locations.occupied_old_places(),
+        [
+            text(&sandbox.data().join("local-files")),
+            text(&sandbox.web()),
+            text(&sandbox.legacy()),
+            text(&second),
+        ]
+    );
+    // The same process continues once the file was moved away.
+    fs::rename(&damaged, sandbox.0.join("moved.db")).unwrap();
+    assert_eq!(first_name(&store.load().unwrap()), "SECOND");
+}
+
+/// Fills the slots for attached databases, one of which VACUUM needs.
+fn block_vacuum(store: &Store, block: bool) {
+    store
+        .with(|connection| {
+            for index in 0..10 {
+                let sql = if block {
+                    format!("ATTACH ':memory:' AS slot{index}")
+                } else {
+                    format!("DETACH slot{index}")
+                };
+                connection.execute_batch(&sql).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_failed_vacuum_never_names_the_current_database_as_a_leftover() {
+    let sandbox = Sandbox::new();
+    let store = sandbox.store();
+    store.commit_plain(0, &snapshot("a"), false, false).unwrap();
+    block_vacuum(&store, true);
+    for generation in 1..3 {
+        let next = envelope("v", 1, generation);
+        let result = store.commit_vault(generation as i64, &next, false).unwrap();
+        assert_eq!(result.leftovers, Vec::<String>::new());
+        assert_eq!(result.remnants, Remnants::Traces);
+        assert_eq!(store.load().unwrap().remnants, Remnants::Traces);
+    }
+    // The next save tries again.
+    block_vacuum(&store, false);
+    let result = store.commit_vault(3, &envelope("v", 1, 3), false).unwrap();
+    assert_eq!(result.remnants, Remnants::None);
+    assert_eq!(store.load().unwrap().remnants, Remnants::None);
+
+    // The same for "delete everything", which the next start completes.
+    block_vacuum(&store, true);
+    let result = store.clear().unwrap();
+    assert_eq!(result.leftovers, Vec::<String>::new());
+    assert_eq!(result.remnants, Remnants::Traces);
+    let is_pending = || {
+        dump(&sandbox.raw())
+            .iter()
+            .any(|row| row.contains("pending_cleanup"))
+    };
+    assert!(is_pending());
+    drop(store);
+    let state = sandbox.store().load().unwrap();
+    assert_eq!((state.mode, state.remnants), (Mode::Empty, Remnants::None));
+    assert!(!is_pending());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_between_the_old_and_the_current_database_is_not_an_old_copy() {
+    use std::os::unix::fs::symlink;
+    type Link = fn(&Sandbox, &Path) -> PathBuf;
+    let database = |sandbox: &Sandbox| sandbox.data().join("tacitweave.db");
+    // Each returns where the file of the current database is.
+    let links: [Link; 4] = [
+        |sandbox, database| {
+            fs::create_dir_all(sandbox.legacy()).unwrap();
+            symlink(database, sandbox.legacy().join("familiweave.db")).unwrap();
+            database.to_path_buf()
+        },
+        |sandbox, database| {
+            symlink(sandbox.data(), sandbox.legacy()).unwrap();
+            database.to_path_buf()
+        },
+        // The other way round: the old place holds the file.
+        |sandbox, database| {
+            let real = sandbox.legacy().join("familiweave.db");
+            fs::create_dir_all(sandbox.legacy()).unwrap();
+            fs::rename(database, &real).unwrap();
+            symlink(&real, database).unwrap();
+            real
+        },
+        |sandbox, _| {
+            fs::rename(sandbox.data(), sandbox.legacy()).unwrap();
+            symlink(sandbox.legacy(), sandbox.data()).unwrap();
+            sandbox.legacy().join("tacitweave.db")
+        },
+    ];
+    for (index, link) in links.iter().enumerate() {
+        let sandbox = Sandbox::new();
+        let store = sandbox.store();
+        store.commit_plain(0, &snapshot("a"), false, false).unwrap();
+        drop(store);
+        let real = link(&sandbox, &database(&sandbox));
+        let store = sandbox.store();
+        let state = store.load().unwrap();
+        assert_eq!(first_name(&state), "a", "case {index}");
+        assert_eq!(state.unimported, Vec::<String>::new(), "case {index}");
+        assert_eq!(
+            store.locations.occupied_old_places(),
+            Vec::<String>::new(),
+            "case {index}"
+        );
+        let result = store.commit_vault(1, &envelope("v", 1, 1), false).unwrap();
+        assert_eq!(result.leftovers, Vec::<String>::new(), "case {index}");
+        assert_eq!(result.unimported, Vec::<String>::new(), "case {index}");
+        assert_eq!(result.remnants, Remnants::None, "case {index}");
+        assert!(fs::metadata(&real).unwrap().is_file(), "case {index}");
+        drop(store);
+        let store = sandbox.store();
+        assert_eq!(store.load().unwrap().mode, Mode::Vault, "case {index}");
+        let result = store.clear().unwrap();
+        assert_eq!(result.leftovers, Vec::<String>::new(), "case {index}");
+        assert_eq!(result.remnants, Remnants::None, "case {index}");
+        assert_eq!(store.load().unwrap().mode, Mode::Empty, "case {index}");
+        assert!(fs::metadata(&real).unwrap().is_file(), "case {index}");
+    }
+}
+
+/// Files beside a shared database are still old copies.
+#[cfg(unix)]
+#[test]
+fn other_files_beside_a_shared_database_are_reported_one_by_one() {
+    let sandbox = Sandbox::new();
+    write_legacy(&sandbox);
+    let backup = write_file(sandbox.legacy().join("local-files/backup.json"), "BACKUP");
+    fs::create_dir_all(sandbox.data()).unwrap();
+    std::os::unix::fs::symlink(
+        sandbox.legacy().join("familiweave.db"),
+        sandbox.data().join("tacitweave.db"),
+    )
+    .unwrap();
+    let store = sandbox.store();
+    let state = store.load().unwrap();
+    assert_eq!(first_name(&state), "legacy");
+    let expected = [text(backup.parent().unwrap())];
+    assert_eq!(state.unimported, expected);
+    assert_eq!(store.locations.occupied_old_places(), expected);
+    clean(store.commit_vault(0, &envelope("v", 1, 1), false).unwrap());
+    clean(store.clear().unwrap());
+    assert!(!backup.exists());
+    assert_eq!(store.load().unwrap().mode, Mode::Empty);
 }
 
 #[test]
@@ -1035,10 +1353,9 @@ fn clear_reports_a_busy_database_and_still_removes_files() {
     let other = sandbox.raw();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     let result = store.clear().unwrap();
-    assert_eq!(
-        result.leftovers,
-        [sandbox.data().join("tacitweave.db").to_str().unwrap()]
-    );
+    // The current database holds the only copy now, so it is not in the list.
+    assert_eq!(result.leftovers, Vec::<String>::new());
+    assert_eq!(result.remnants, Remnants::Records);
     assert!(!sandbox.legacy().exists());
     other.execute_batch("ROLLBACK").unwrap();
     assert_eq!(store.load().unwrap().mode, Mode::Plain);
@@ -1054,33 +1371,36 @@ fn leftovers_are_reported_and_retried() {
     write_legacy(&sandbox);
     let store = sandbox.store();
     store.load().unwrap();
+    // A verified database that cannot be removed is retried by the next save.
+    fs::set_permissions(sandbox.legacy(), fs::Permissions::from_mode(0o500)).unwrap();
+    let result = store.commit_vault(1, &envelope("v", 1, 1), false).unwrap();
+    assert_eq!(
+        result.leftovers,
+        [text(&sandbox.legacy().join("familiweave.db"))]
+    );
+    fs::set_permissions(sandbox.legacy(), fs::Permissions::from_mode(0o700)).unwrap();
     // One location that cannot be removed, and one that must not be followed.
     let blocked = sandbox.legacy().join("local-files");
+    write_file(blocked.join("export.json"), "{}");
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o500)).unwrap();
     let outside = sandbox.0.join("outside");
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("keep.txt"), "keep").unwrap();
     symlink(&outside, sandbox.data().join("local-files")).unwrap();
 
-    let mut result = store.commit_vault(1, &envelope("v", 1, 1), false).unwrap();
-    result.leftovers.sort();
-    let mut expected = [
-        sandbox.legacy().to_str().unwrap().to_string(),
-        sandbox
-            .data()
-            .join("local-files")
-            .to_str()
-            .unwrap()
-            .to_string(),
-    ];
-    expected.sort();
-    assert_eq!(result.leftovers, expected);
+    clean(store.commit_vault(2, &envelope("v", 1, 2), false).unwrap());
+    assert_eq!(
+        store.load().unwrap().unimported,
+        [
+            text(&sandbox.legacy()),
+            text(&sandbox.data().join("local-files"))
+        ]
+    );
     assert!(!sandbox.legacy().join("familiweave.db").exists());
     assert_eq!(store.load().unwrap().mode, Mode::Vault);
 
-    let again = store.commit_vault(2, &envelope("v", 1, 2), false).unwrap();
-    assert_eq!(again.leftovers.len(), 2);
-    assert_eq!(store.clear().unwrap().leftovers.len(), 2);
+    let result = store.clear().unwrap();
+    assert_eq!(result.leftovers.len(), 2, "{:?}", result.leftovers);
     assert_eq!(
         fs::read_to_string(outside.join("keep.txt")).unwrap(),
         "keep"
@@ -1088,8 +1408,72 @@ fn leftovers_are_reported_and_retried() {
 
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
     fs::remove_file(sandbox.data().join("local-files")).unwrap();
-    clean(store.commit_vault(4, &envelope("v", 1, 1), false).unwrap());
+    // Still there, and named again; only another "delete everything" removes it.
+    let result = store.commit_vault(4, &envelope("v", 1, 1), false).unwrap();
+    assert_eq!(result.unimported, [text(&sandbox.legacy())]);
+    assert!(blocked.join("export.json").exists());
+    clean(store.clear().unwrap());
     assert!(!sandbox.legacy().exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_incomplete_clear_does_not_condemn_files_that_appear_later() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+    write_legacy(&sandbox);
+    let blocked = sandbox.legacy().join("blocked");
+    write_file(blocked.join("old.txt"), "old");
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o500)).unwrap();
+    let store = sandbox.store();
+    assert_eq!(store.clear().unwrap().leftovers.len(), 1);
+    drop(store);
+
+    // Copies put back after the deletion, or written by another version.
+    let web = sandbox.web().join("localstorage.sqlite3");
+    let export = sandbox.data().join("local-files/backup.json");
+    write_file(web.clone(), "ONLY COPY");
+    write_file(export.clone(), "ONLY COPY");
+    let store = sandbox.store();
+    let state = store.load().unwrap();
+    assert_eq!(state.unimported.len(), 3, "{:?}", state.unimported);
+    let result = store
+        .commit_vault(state.generation, &envelope("v", 1, 1), false)
+        .unwrap();
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(result.unimported.len(), 3, "{:?}", result.unimported);
+    assert!(web.exists() && export.exists() && blocked.join("old.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_replaces_a_link_to_a_damaged_database() {
+    use std::os::unix::fs::symlink;
+    for in_old_place in [true, false] {
+        let sandbox = Sandbox::new();
+        let target = if in_old_place {
+            sandbox.legacy().join("familiweave.db")
+        } else {
+            sandbox.0.join("outside/real.db")
+        };
+        write_file(
+            target.clone(),
+            "this is not a database, but long enough to be read as one",
+        );
+        fs::create_dir_all(sandbox.data()).unwrap();
+        symlink(&target, sandbox.data().join("tacitweave.db")).unwrap();
+        let store = sandbox.store();
+        assert!(store.load().is_err());
+        let result = store.clear().unwrap();
+        assert_eq!(result.remnants, Remnants::None);
+        if in_old_place {
+            assert!(result.leftovers.is_empty() && !target.exists());
+        } else {
+            let real = text(&fs::canonicalize(&target).unwrap());
+            assert_eq!(result.leftovers, [real]);
+        }
+        assert_eq!(store.load().unwrap().mode, Mode::Empty);
+    }
 }
 
 #[test]
@@ -1365,7 +1749,7 @@ fn commands_match_the_documented_interface() {
             "commit_vault",
             json!({ "expectedGeneration": 1, "envelope": stored })
         ),
-        Ok(json!({ "generation": 2, "leftovers": [] }))
+        Ok(json!({ "generation": 2, "leftovers": [], "unimported": [], "remnants": "none" }))
     );
     put(&sandbox.raw(), "encrypted", LEGACY);
     let next = envelope("v", 1, 2);
@@ -1377,7 +1761,7 @@ fn commands_match_the_documented_interface() {
     let arguments = json!({ "expectedGeneration": 2, "envelope": next, "resolveConflict": true });
     assert_eq!(
         call("commit_vault", arguments),
-        Ok(json!({ "generation": 3, "leftovers": [] }))
+        Ok(json!({ "generation": 3, "leftovers": [], "unimported": [], "remnants": "none" }))
     );
     let arguments =
         json!({ "expectedGeneration": 3, "snapshot": snapshot("b"), "leaveVault": false });
@@ -1390,12 +1774,12 @@ fn commands_match_the_documented_interface() {
     );
     assert_eq!(
         call("clear_state", json!({})),
-        Ok(json!({ "generation": 5, "leftovers": [] }))
+        Ok(json!({ "generation": 5, "leftovers": [], "unimported": [], "remnants": "none" }))
     );
     assert_eq!(
         call("load_state", json!({})),
         Ok(
-            json!({ "generation": 5, "mode": "empty", "snapshot": null, "envelope": null, "legacyEncrypted": null, "unreadableKeys": [], "unreadableRows": [], "unimported": [] })
+            json!({ "generation": 5, "mode": "empty", "snapshot": null, "envelope": null, "legacyEncrypted": null, "unreadableKeys": [], "unreadableRows": [], "unimported": [], "leftovers": [], "remnants": "none" })
         )
     );
     assert_eq!(call("db_status", json!({})).unwrap()["schema_version"], 3);

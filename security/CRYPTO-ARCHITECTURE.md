@@ -39,10 +39,10 @@ UI ─ src/local-store.ts（状态机、串行队列、代际检查）─ src/cr
 
 | 命令 | 参数 | 行为 |
 | --- | --- | --- |
-| `load_state` | – | 返回 `{ generation, mode, snapshot, envelope, legacyEncrypted, unreadableKeys, unreadableRows, unimported }`；`mode` 为 `empty`、`plain`、`vault`、`legacy-encrypted`、`conflict`。没有明文行时 `snapshot` 为 `null`；旧密文与残留明文并存时报 `legacy-encrypted`。`unreadableRows` 含不可读行的原文（非文本用十六进制）；`unimported` 是含未导入记录的旧位置。任何错误都报错，不返回空。 |
+| `load_state` | – | 返回 `{ generation, mode, snapshot, envelope, legacyEncrypted, unreadableKeys, unreadableRows, unimported, leftovers, remnants }`；`mode` 为 `empty`、`plain`、`vault`、`legacy-encrypted`、`conflict`。没有明文行时 `snapshot` 为 `null`；旧密文与残留明文并存时报 `legacy-encrypted`。`unreadableRows` 含不可读行的原文（非文本用十六进制）；`unimported` 是可能含有当前数据库里没有的内容的旧位置，它们没有加密，也不会自动删除。`leftovers` 与 `remnants` 是最近一次清理的结果。任何错误都报错，不返回空。 |
 | `commit_plain` | `expectedGeneration, snapshot, leaveVault, resolveConflict` | 单个 IMMEDIATE 事务。存在信封或旧密文时，只有 `leaveVault=true` 才允许，并在同一事务内删除密文。 |
-| `commit_vault` | `expectedGeneration, envelope, resolveConflict` | `envelope` 是 JSON 文本。单个 IMMEDIATE 事务写信封并删除全部明文行与旧密文。同一 `vaultId` 的 `revision` 必须增大、`keyEpoch` 不得减小。首次进入加密时 VACUUM，并清理 `local-files` 和已核对的旧目录（含旧标识的 WebView 存储）；未核对的旧目录保留并报告。返回 `{ generation, leftovers }`。 |
-| `clear_state` | – | 逐处删除并核对，返回 `{ generation, leftovers }`；`leftovers` 非空即未完全删除。 |
+| `commit_vault` | `expectedGeneration, envelope, resolveConflict` | `envelope` 是 JSON 文本。单个 IMMEDIATE 事务写信封并删除全部明文行与旧密文。同一 `vaultId` 的 `revision` 必须增大、`keyEpoch` 不得减小。首次进入加密时 VACUUM，并删除已核对的旧数据库和不含文件的旧目录；WebView 存储、`local-files` 与其他无法核对的内容保留并报告。返回 `{ generation, leftovers, unimported, remnants }`；`leftovers` 是应删除但未能删除的旧副本，**绝不包含当前数据库**；`unimported` 与 `load_state` 同义，按清理后的状态更新；`remnants` 说明当前数据库文件：`none`，或 `traces`（VACUUM 失败，文件里可能残留旧明文，下次保存或启动时重试）。信封只覆盖当前数据库：`leftovers` 或 `unimported` 非空时，本机仍有明文，界面不得声称全部数据已加密。 |
+| `clear_state` | – | 逐处删除并核对，包括全部旧位置，返回 `{ generation, leftovers, unimported, remnants }`；`leftovers` 非空即旧副本未完全删除，`unimported` 总为空。`remnants` 为 `records` 表示当前数据库没有清空，记录仍在；为 `traces` 表示记录已删除但文件没有压实，下次启动时重试。 |
 | `write_export` | `name, contents` | 以 0600、不覆盖的方式写入“下载”目录，返回实际路径。 |
 
 代际不符返回 `generation_conflict`；调用方必须重新读取，不得强行写入。信封与其他内容并存时返回 `state_conflict`，只有用户选定后以 `resolveConflict=true` 提交才会丢弃其他内容。全部错误码见 [桌面外壳](../docs/desktop-shell.md) 第 2 节。

@@ -61,6 +61,41 @@
       },
       {
         "type": "cryptographic-asset",
+        "bom-ref": "alg/pbkdf2-hmac-sha-256-2048",
+        "name": "PBKDF2-HMAC-SHA-256 (2048 iterations)",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "kdf",
+            "parameterSetIdentifier": "2048",
+            "cryptoFunctions": [
+              "keyderive"
+            ]
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/aes-256-cbc",
+        "name": "AES-256-CBC",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "block-cipher",
+            "parameterSetIdentifier": "256",
+            "mode": "cbc",
+            "padding": "pkcs7",
+            "cryptoFunctions": [
+              "encrypt",
+              "decrypt"
+            ],
+            "classicalSecurityLevel": 256,
+            "nistQuantumSecurityLevel": 5
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
         "bom-ref": "alg/hkdf-sha-256",
         "name": "HKDF-SHA-256",
         "cryptoProperties": {
@@ -332,7 +367,7 @@
   },
   "tacitweave": {
     "inventoryVersion": 1,
-    "reviewed": "2026-12-26",
+    "reviewed": "2026-12-27",
     "policy": {
       "version": 1,
       "defaultSuite": "TW-A256GCM-HKDFSHA256-ARGON2ID-1",
@@ -394,7 +429,8 @@
         "status": "decrypt-only",
         "assets": [
           "alg/aes-256-gcm",
-          "alg/pbkdf2-hmac-sha-256"
+          "alg/pbkdf2-hmac-sha-256",
+          "alg/sha-256"
         ],
         "locations": [
           "src/crypto/legacy.ts"
@@ -434,12 +470,14 @@
       },
       {
         "id": "release-signature",
-        "purpose": "Hybrid release signature; both algorithms must verify",
+        "purpose": "Hybrid release signature; both algorithms must verify. keygen writes the private keys as encrypted PEM files (PBES2: AES-256-CBC, unauthenticated, with a weak PBKDF2 derivation), so they need a random passphrase and encrypted media; it refuses to write them unencrypted unless --allow-unencrypted is given, which is meant for test keys only",
         "status": "approved",
         "assets": [
           "alg/ed25519",
           "alg/ml-dsa-65",
-          "alg/sha-256"
+          "alg/sha-256",
+          "alg/aes-256-cbc",
+          "alg/pbkdf2-hmac-sha-256-2048"
         ],
         "locations": [
           "scripts/release-signature.mjs"
@@ -448,11 +486,13 @@
       },
       {
         "id": "release-recovery-root",
-        "purpose": "Offline root that introduces, retires and revokes release key epochs",
+        "purpose": "Offline root that introduces, retires and revokes release key epochs. keygen writes the private keys as encrypted PEM files (PBES2: AES-256-CBC, unauthenticated, with a weak PBKDF2 derivation), so they need a random passphrase and encrypted media; it refuses to write them unencrypted unless --allow-unencrypted is given, which is meant for test keys only",
         "status": "approved",
         "assets": [
           "alg/slh-dsa-sha2-128s",
-          "alg/sha-256"
+          "alg/sha-256",
+          "alg/aes-256-cbc",
+          "alg/pbkdf2-hmac-sha-256-2048"
         ],
         "locations": [
           "scripts/release-signature.mjs"

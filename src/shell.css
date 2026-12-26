@@ -506,6 +506,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .import-preview th:first-child { text-align: left }
 .storage-notice { display: flex; align-items: center; gap: 10px; margin: 8px 16px 0; padding: 8px 12px; border: 1px solid #cfd0d4; border-radius: 8px; background: #fff; color: #3c3e42; font-size: 12px; line-height: 1.5 }
 .storage-notice p { flex: 1; margin: 0; overflow-wrap: anywhere }
+.storage-notice > div { flex: 1 }
 .storage-notice.failed { border-color: #9b3f35; background: #fdf3f1; color: #7c2d24 }
 .storage-notice.global { position: fixed; z-index: 120; top: 12px; left: 50%; width: min(560px, calc(100% - 32px)); margin: 0; transform: translateX(-50%); box-shadow: 0 8px 30px rgba(0, 0, 0, .18) }
 [data-theme='dark'] .store-loading { background: #17181a; color: #b8babc }

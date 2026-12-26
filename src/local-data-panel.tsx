@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { completeSnapshot, datasetToSnapshot, localDatasetFromSnapshot, maxImportBytes, parseImportJson, snapshotHasData, type FullSnapshot, type LocalSnapshot } from './local-dataset'
 import { exportLocalTimeline } from './local-timeline'
 import { useLanguage } from './i18n'
@@ -10,6 +10,9 @@ import { datasetToLsm0Sessions } from './lsm0-dataset'
 import { ErrorLine, useAsk } from './dialogs'
 import { exportFile } from './export-file'
 import { StoreError } from './store-error'
+
+/** `note` tells what the user should know about the file before it replaces the records. */
+interface Incoming { snapshot: LocalSnapshot; note?: ReactNode }
 
 const counts = (input: LocalSnapshot) => {
   const snapshot = completeSnapshot(input)
@@ -63,9 +66,9 @@ export function LocalDataPanel({ snapshot, onImport, onClear, onRetractSignal, o
     if (result) await save('tacitweave-lsm0-sessions.json', JSON.stringify(result.value!.records, null, 2), `${t('已导出 LSM-0 会话')} ${result.value!.records.length} · ${t('警告')} ${result.value!.warnings.length}`)
   }
 
-  const readRawState = async (parts: RawPart[]): Promise<LocalSnapshot | null> => {
+  const readRawState = async (parts: RawPart[]): Promise<Incoming | null> => {
     if (!parts.length) throw new StoreError('no_records')
-    const label = ({ place, form }: RawPart) => `${place === 'unsaved' ? t('锁定时没能写入的修改（最新）') : place === 'main' ? t('当前存储') : t('浏览器里的旧副本')} · ${form === 'plain' ? t('未加密') : t('已加密')}`
+    const label = ({ place, form, newest, join }: RawPart) => `${place === 'unsaved' ? t(join ? '当前存储，加上锁定时没能写入的记录（最新）' : newest ? '锁定时没能写入的修改（最新）' : '锁定时没能写入的修改（可能缺少其他副本里的记录）') : place === 'main' ? t('当前存储') : t('浏览器里的旧副本')} · ${form === 'plain' ? t('未加密') : join?.unverified ? t('当前存储未加密、未经验证；只有加入的记录已加密') : t('已加密')}`
     const choice = parts.length === 1 ? { value: parts[0] } : await ask({
       title: t('这个文件里有几份数据'),
       fields: [{ name: 'part', label: t('打开哪一份'), options: parts.map((part, index) => ({ value: String(index), label: label(part) })) }],
@@ -77,20 +80,32 @@ export function LocalDataPanel({ snapshot, onImport, onClear, onRetractSignal, o
     if (part.form === 'plain') return openRawPart(part, '')
     const result = await ask({
       title: t('打开导出的原始数据'),
-      body: <p>{label(part)}</p>,
+      body: <>
+        <p>{label(part)}</p>
+        {part.join?.unverified && <p>{t('这个文件里的当前存储没有加密。口令只能证明加入的记录可信；其余记录可能被拿到过文件的人改动，应用无法发现。')}</p>}
+      </>,
       fields: [{ name: 'secret', label: part.form === 'legacy' ? t('原来的 PIN') : t('导出时的口令或恢复密钥'), password: true }],
       confirm: t('打开'),
       busy: t('正在解密…'),
       run: values => openRawPart(part, values.secret),
     })
-    return result?.value ?? null
+    if (!result) return null
+    const { snapshot, missing } = result.value!
+    if (!part.join) return { snapshot }
+    return {
+      snapshot,
+      note: <>
+        {part.join.unverified && <p>{t('除加入的记录外，这些内容来自未加密的当前存储，未经验证。')}</p>}
+        <p>{t('用口令打开的加密记录中，不在结果里的条数：')}{missing}{missing > 0 && <>{t('。它们可能已在另一个窗口中改过或删除，也可能是文件被人改动。需要时，可用不依赖应用的恢复工具单独打开这一份。')}</>}</p>
+      </>,
+    }
   }
-  const readFile = async (file: File): Promise<LocalSnapshot | null> => {
+  const readFile = async (file: File): Promise<Incoming | null> => {
     if (file.size > maxImportBytes) throw new StoreError('too_large')
     const parsed = parseImportJson(await file.text())
     const parts = await rawStateParts(parsed)
     if (parts) return readRawState(parts)
-    if (!isEncryptedBackup(parsed)) return datasetToSnapshot(parsed)
+    if (!isEncryptedBackup(parsed)) return { snapshot: datasetToSnapshot(parsed) }
     const result = await ask({
       title: t('打开加密备份'),
       fields: [{ name: 'passphrase', label: t('备份口令'), password: true }],
@@ -98,20 +113,21 @@ export function LocalDataPanel({ snapshot, onImport, onClear, onRetractSignal, o
       busy: t('正在解密…'),
       run: values => decryptBackup(parsed, values.passphrase),
     })
-    return result?.value ?? null
+    return result && { snapshot: result.value! }
   }
   const importFile = async (file: File | undefined) => {
     if (input.current) input.current.value = ''
     if (!file) return
     setStatus('')
     setError(null)
-    let next: LocalSnapshot | null
-    try { next = await readFile(file) } catch (cause) {
+    let read: Incoming | null
+    try { read = await readFile(file) } catch (cause) {
       if (cause instanceof StoreError) setError(cause)
       else setStatus(t('导入失败：需要 tacitweave 导出的 local-dataset-v1/v2、加密备份或原始数据 JSON。现有数据没有改动。'))
       return
     }
-    if (!next) return
+    if (!read) return
+    const { snapshot: next, note } = read
     const incoming = counts(next)
     const confirmed = await ask({
       title: t('用这个文件替换本机数据？'),
@@ -120,6 +136,7 @@ export function LocalDataPanel({ snapshot, onImport, onClear, onRetractSignal, o
           <thead><tr><th scope="col">{t('内容')}</th><th scope="col">{t('现在')}</th><th scope="col">{t('文件中')}</th></tr></thead>
           <tbody>{counts(snapshot).map(([label, count], index) => <tr key={label}><th scope="row">{t(label)}</th><td>{count}</td><td>{incoming[index][1]}</td></tr>)}</tbody>
         </table>
+        {note}
         {snapshotHasData(snapshot) && <p>{t('现有数据会被全部替换，不会合并，也不能撤销。需要保留时请先取消并导出。')}</p>}
       </>,
       confirm: t('替换'),

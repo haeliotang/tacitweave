@@ -10,6 +10,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, Transactio
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
+    path::PathBuf,
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
@@ -66,9 +67,25 @@ pub struct LoadedState {
     pub unreadable_keys: Vec<String>,
     /// The same rows as stored, so that an export of the raw data is complete.
     pub unreadable_rows: Vec<UnreadableRow>,
-    /// Old locations with records that were not imported. They are never deleted
-    /// automatically.
+    /// Old places that may hold something that is not in the current database.
+    /// They are never deleted automatically.
     pub unimported: Vec<String>,
+    /// As in `Cleaned`, from the last clean-up.
+    pub leftovers: Vec<String>,
+    pub remnants: Remnants,
+}
+
+/// What the current database file still holds of the content that was to be
+/// deleted from it. Kept apart from `leftovers`, because the file also holds the
+/// current records and must not be named as something to delete.
+#[derive(Debug, Serialize, PartialEq, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+pub enum Remnants {
+    None,
+    /// The rows are gone but the file was not compacted. Tried again later.
+    Traces,
+    /// Nothing was deleted from it.
+    Records,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,7 +121,12 @@ pub struct Generation {
 #[derive(Debug, Serialize)]
 pub struct Cleaned {
     pub generation: i64,
+    /// Old copies that should be gone but could not be deleted. Never the
+    /// current database, see `remnants`.
     pub leftovers: Vec<String>,
+    /// As in `LoadedState`, after the change.
+    pub unimported: Vec<String>,
+    pub remnants: Remnants,
 }
 
 #[derive(Deserialize)]
@@ -244,8 +266,10 @@ fn create_schema(connection: &mut Connection) -> Result<(), String> {
 
 struct Opened {
     connection: Connection,
-    /// Paths of old copies that were not imported, as found when opening.
+    /// See `LoadedState`. Found when opening and again by each clean-up.
     unimported: Vec<String>,
+    leftovers: Vec<String>,
+    remnants: Remnants,
 }
 
 fn open(locations: &Locations) -> Result<Opened, String> {
@@ -265,15 +289,19 @@ fn open(locations: &Locations) -> Result<Opened, String> {
         legacy::import(&mut connection, &databases)?;
     }
     legacy::verify(&connection, &databases)?;
-    let unimported = legacy::unverified(&connection, locations, &databases)?
-        .iter()
-        .map(|path| files::describe(path))
-        .collect();
-    finish_cleanup(&connection, locations);
-    Ok(Opened {
+    let survey = legacy::survey(&connection, locations, &databases)?;
+    let mut opened = Opened {
         connection,
-        unimported,
-    })
+        unimported: describe_all(&survey.kept),
+        leftovers: Vec::new(),
+        remnants: Remnants::None,
+    };
+    finish_cleanup(&mut opened, locations);
+    Ok(opened)
+}
+
+fn describe_all(paths: &[PathBuf]) -> Vec<String> {
+    paths.iter().map(|path| files::describe(path)).collect()
 }
 
 pub fn immediate(connection: &mut Connection) -> Result<Transaction<'_>, String> {
@@ -362,6 +390,8 @@ fn load(connection: &mut Connection) -> Result<LoadedState, String> {
         unreadable_keys: unreadable_rows.iter().map(|row| row.key.clone()).collect(),
         unreadable_rows,
         unimported: Vec::new(),
+        leftovers: Vec::new(),
+        remnants: Remnants::None,
     })
 }
 
@@ -508,22 +538,28 @@ pub fn set_meta(connection: &Connection, key: &str, value: &str) -> Result<(), S
 
 /// Runs after the vault is committed, and again at the next start or save until
 /// nothing is left. Failure is reported, never fatal: the records are already safe.
-fn finish_cleanup(connection: &Connection, locations: &Locations) -> Vec<String> {
-    let step: Option<String> = connection
+fn finish_cleanup(opened: &mut Opened, locations: &Locations) {
+    let connection = &opened.connection;
+    let step: rusqlite::Result<Option<String>> = connection
         .query_row(
             "SELECT value FROM local_meta WHERE key = ?1",
             [PENDING_CLEANUP],
             |row| row.get(0),
         )
-        .optional()
-        .unwrap_or_else(|error| {
+        .optional();
+    let step = match step {
+        Ok(step) => step,
+        Err(error) => {
+            // What was reported before still holds.
             eprintln!("could not read the clean-up state: {error}");
-            None
-        });
-    let Some(step) = step else {
-        return Vec::new();
+            return;
+        }
     };
-    let mut leftovers = Vec::new();
+    opened.leftovers.clear();
+    opened.remnants = Remnants::None;
+    let Some(step) = step else {
+        return;
+    };
     if step == "vacuum" {
         let vacuumed = connection
             .execute_batch("VACUUM")
@@ -531,31 +567,30 @@ fn finish_cleanup(connection: &Connection, locations: &Locations) -> Vec<String>
             .and_then(|()| set_meta(connection, PENDING_CLEANUP, "files"));
         if let Err(error) = vacuumed {
             eprintln!("could not compact the database: {error}");
-            leftovers.push(locations.database().to_string_lossy().into_owned());
+            opened.remnants = Remnants::Traces;
         }
     }
     if let Err(error) = files::disable_legacy_import(locations) {
         eprintln!("could not disable the legacy import: {error}");
     }
-    match legacy::unverified(connection, locations, &legacy::read_all(locations)) {
-        Ok(kept) => leftovers.extend(files::remove_old_copies(locations, &kept)),
+    match legacy::survey(connection, locations, &legacy::read_all(locations)) {
+        Ok(survey) => {
+            opened.leftovers = files::remove_all(&survey.deletable);
+            opened.unimported = describe_all(&survey.kept);
+        }
         Err(error) => {
+            // Nothing was deleted, and the clean-up stays pending.
             eprintln!("could not check the old copies: {error}");
-            leftovers.extend(
-                locations
-                    .legacy_data
-                    .iter()
-                    .filter(|path| files::is_present(path))
-                    .map(|path| files::describe(path)),
-            );
+            opened.unimported = locations.occupied_old_places();
+            return;
         }
     }
-    if leftovers.is_empty()
+    if opened.leftovers.is_empty()
+        && opened.remnants == Remnants::None
         && let Err(error) = forget_cleanup(connection)
     {
         eprintln!("could not finish the clean-up: {error}");
     }
-    leftovers
 }
 
 fn forget_cleanup(connection: &Connection) -> Result<(), String> {
@@ -575,6 +610,8 @@ fn clear_rows(connection: &mut Connection) -> Result<i64, String> {
         .execute("DELETE FROM local_state", [])
         .map_err(db_error)?;
     forget_cleanup(&transaction)?;
+    // Until the caller has compacted the file.
+    set_meta(&transaction, PENDING_CLEANUP, "vacuum")?;
     store_vault(&transaction, generation + 1, None)?;
     transaction.commit().map_err(db_error)?;
     Ok(generation + 1)
@@ -620,6 +657,8 @@ impl Store {
         let opened = self.open(&mut slot)?;
         Ok(LoadedState {
             unimported: opened.unimported.clone(),
+            leftovers: opened.leftovers.clone(),
+            remnants: opened.remnants,
             ..load(&mut opened.connection)?
         })
     }
@@ -649,18 +688,25 @@ impl Store {
         envelope: &str,
         resolve_conflict: bool,
     ) -> Result<Cleaned, String> {
-        self.with(|connection| {
-            let generation =
-                commit_vault(connection, expected_generation, envelope, resolve_conflict)?;
-            Ok(Cleaned {
-                generation,
-                leftovers: finish_cleanup(connection, &self.locations),
-            })
+        let mut slot = self.guard()?;
+        let opened = self.open(&mut slot)?;
+        let generation = commit_vault(
+            &mut opened.connection,
+            expected_generation,
+            envelope,
+            resolve_conflict,
+        )?;
+        finish_cleanup(opened, &self.locations);
+        Ok(Cleaned {
+            generation,
+            leftovers: opened.leftovers.clone(),
+            unimported: opened.unimported.clone(),
+            remnants: opened.remnants,
         })
     }
 
     /// Tries every location even if one fails; `leftovers` is the result of
-    /// looking again afterwards.
+    /// looking again afterwards, `remnants` tells about the current database.
     pub fn clear(&self) -> Result<Cleaned, String> {
         let mut slot = self.guard()?;
         // First, so that an interrupted clear cannot be followed by a new import.
@@ -669,23 +715,27 @@ impl Store {
         if let Err(error) = files::disable_legacy_import(&self.locations) {
             eprintln!("could not disable the legacy import: {error}");
         }
-        let database = self.locations.database().to_string_lossy().into_owned();
-        let mut leftovers = Vec::new();
+        let mut remnants = Remnants::None;
+        let mut linked = None;
         let cleared = self
             .open(&mut slot)
             .and_then(|opened| clear_rows(&mut opened.connection));
         let generation = match cleared {
             Ok(generation) => {
                 if let Some(opened) = slot.as_ref()
-                    && let Err(error) = opened.connection.execute_batch("VACUUM")
+                    && let Err(error) = opened
+                        .connection
+                        .execute_batch("VACUUM")
+                        .map_err(db_error)
+                        .and_then(|()| forget_cleanup(&opened.connection))
                 {
                     eprintln!("could not compact the database: {error}");
-                    leftovers.push(database);
+                    remnants = Remnants::Traces;
                 }
                 generation
             }
             Err(error) if error == BUSY => {
-                leftovers.push(database);
+                remnants = Remnants::Records;
                 slot.as_ref()
                     .and_then(|opened| read_vault(&opened.connection).ok())
                     .map_or(0, |(generation, _)| generation)
@@ -696,8 +746,12 @@ impl Store {
                     .take()
                     .and_then(|opened| read_vault(&opened.connection).ok())
                     .map_or(0, |(generation, _)| generation);
-                leftovers.extend(files::remove_database(&self.locations));
-                if leftovers.is_empty() {
+                // Only the link goes: its target may lie outside the old places.
+                linked = files::unlink(&self.locations.database());
+                let database = files::database_files(&self.locations.database());
+                if !files::remove_all(&database).is_empty() {
+                    remnants = Remnants::Records;
+                } else {
                     let connection = &mut self.open(&mut slot)?.connection;
                     let transaction = immediate(connection)?;
                     store_vault(&transaction, previous + 1, None)?;
@@ -706,19 +760,32 @@ impl Store {
                 previous + 1
             }
         };
-        let old_copies = files::remove_old_copies(&self.locations, &[]);
+        let old_places = self
+            .locations
+            .old_places()
+            .flat_map(|place| self.locations.without_current(place))
+            .flat_map(|place| files::with_contents(&place))
+            .filter(|path| !self.locations.is_current(path))
+            .collect::<Vec<_>>();
+        let mut leftovers = files::remove_all(&old_places);
+        if let Some(target) = linked.filter(|target| files::is_present(target)) {
+            leftovers.push(files::describe(&target));
+        }
         if let Some(opened) = slot.as_mut() {
-            opened.unimported.clear();
-            if !old_copies.is_empty()
-                && let Err(error) = legacy::mark_cleared(&opened.connection, &self.locations)
-            {
-                eprintln!("could not record the deletion: {error}");
+            // As after a restart. New files may appear in these places, so the
+            // choice to delete is not remembered.
+            opened.unimported = self.locations.occupied_old_places();
+            opened.leftovers.clear();
+            // After `Records` nothing changed there.
+            if remnants != Remnants::Records {
+                opened.remnants = remnants;
             }
         }
-        leftovers.extend(old_copies);
         Ok(Cleaned {
             generation,
             leftovers,
+            unimported: Vec::new(),
+            remnants,
         })
     }
 }

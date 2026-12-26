@@ -25,6 +25,7 @@ SPDX-License-Identifier: CC-BY-4.0
 | 摘要 | SHA-256 | approved | FIPS 180-4 |
 | 发布签名 | Ed25519 **与** ML-DSA-65 | approved，缺一不可 | RFC 8032、FIPS 204 |
 | 发布恢复根 | SLH-DSA-SHA2-128s | approved，仅授权换钥 | FIPS 205 |
+| 离线发布私钥（含恢复根）的 PEM 文件 | PBES2：PBKDF2-HMAC-SHA256 2048 次 + AES-256-CBC | approved，仅限此用途 | RFC 8018；Node.js 导出 PEM 时不能提高迭代次数，也没有认证模式。派生弱，因此必须用随机口令，并存放在加密介质上。`keygen` 默认拒绝写出未加密的私钥，只有显式给出 `--allow-unencrypted`（仅限测试密钥）才会写出，见[发布签名](../docs/release-signing.md) |
 | v0.1.5 旧格式 | PBKDF2-SHA256 12 万次 + AES-256-GCM | decrypt-only | – |
 | MD5、SHA-1、DES、3DES、RC4、ECB、RSA、ECDSA、ECDH | – | forbidden | – |
 
