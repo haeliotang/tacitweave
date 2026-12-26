@@ -34,7 +34,7 @@ SPDX-License-Identifier: CC-BY-4.0
 ## 3. 未验证
 
 - 没有启动真实的桌面应用，因为它会读写本机的真实数据。桌面端由 Rust 测试和模拟宿主的浏览器测试覆盖。
-- 性能在 Node 和 Chrome 中测量；没有在 Windows 或 Linux 的 WebView 中测量。
+- 性能只在 Node 中测量；没有在任何系统的 WebView 中测量。
 - 断电测试只模拟了终止进程，没有模拟磁盘断电。
 - 清单检查按名称匹配，看不到依赖、WebView 和操作系统内部的密码学。
 
