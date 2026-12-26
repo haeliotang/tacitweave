@@ -23,7 +23,7 @@ SPDX-License-Identifier: CC-BY-4.0
 - 付费 Apple Developer Program 账号
 - **Developer ID Application** 证书（不是 Apple Development / iOS Distribution）
 - 证书对应的私钥（导出为 `.p12`）
-- Apple ID 的 app-specific password，或 App Store Connect API key
+- Apple ID 的 app-specific password
 - Team ID（10 位）
 
 免费账号不能公证，只能本机测试。

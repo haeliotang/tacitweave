@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU32, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const LEGACY: &str = r#"{"version":"encrypted-local-state-v1","iterations":120000,"salt":"c3ludGhldGlj","iv":"c3ludGhldGlj","ciphertext":"c3ludGhldGlj"}"#;
@@ -1509,36 +1509,142 @@ fn an_old_database_is_kept_once_the_current_one_lost_its_records() {
     }
 }
 
+/// Only equal content counts: the same id may stand for another version.
 #[test]
-fn an_edited_entry_still_covers_the_old_one_but_a_deleted_one_does_not() {
+fn an_old_database_goes_only_if_every_entry_is_still_there_unchanged() {
     let entry = |id: &str, name: &str| json!({ "id": id, "name": name });
     let link = |id: &str| json!({ "id": id, "from": "a", "to": "b" });
-    let layout = |x: f64, links: Vec<Value>| json!({ "version": "field-layout-v1", "positions": { "a": { "x": x, "y": 0.5 } }, "links": links });
-    let old = [entry("1", "one"), entry("2", "two")];
-    for (motifs, field, is_kept) in [
+    let layout = |x: f64, links: Vec<Value>, carried: Value| json!({ "version": "field-layout-v1", "positions": { "a": { "x": x, "y": 0.5 } }, "links": links, "carried": carried });
+    let one = || entry("1", "one");
+    let carried = || json!({ "quarantine": [{ "raw": "ONLY COPY" }] });
+    let same = || layout(0.1, vec![link("l")], carried());
+    let cases = [
+        // New entries, another order and moved nodes do not matter.
         (
-            vec![entry("3", "new"), entry("2", "edited"), entry("1", "one")],
-            layout(0.9, vec![link("l")]),
+            vec![one()],
+            vec![entry("3", "new"), one()],
+            layout(0.9, vec![link("m"), link("l")], carried()),
             false,
         ),
-        (vec![entry("1", "one")], layout(0.1, vec![link("l")]), true),
-        (old.to_vec(), layout(0.1, vec![]), true),
-    ] {
+        (vec![one(), entry("2", "two")], vec![one()], same(), true),
+        (vec![entry("1", "older text")], vec![one()], same(), true),
+        (
+            vec![one(), entry("1", "second with this id")],
+            vec![one()],
+            same(),
+            true,
+        ),
+        (
+            vec![json!({ "captureId": "1", "name": "x" })],
+            vec![one()],
+            same(),
+            true,
+        ),
+        (
+            vec![one()],
+            vec![one()],
+            layout(0.1, vec![], carried()),
+            true,
+        ),
+        (
+            vec![one()],
+            vec![one()],
+            layout(0.1, vec![link("l")], json!({})),
+            true,
+        ),
+    ];
+    for (index, (old, new, field, is_kept)) in cases.into_iter().enumerate() {
         let sandbox = Sandbox::new();
         write_legacy(&sandbox);
         let legacy = Connection::open(sandbox.legacy().join("familiweave.db")).unwrap();
         put(&legacy, "motifs", &json!(old).to_string());
-        put(&legacy, "field", &layout(0.1, vec![link("l")]).to_string());
+        put(&legacy, "field", &same().to_string());
         drop(legacy);
         let store = sandbox.store();
         store.load().unwrap();
         let mut next = snapshot("unused");
-        next["motifs"] = json!(motifs);
+        next["motifs"] = json!(new);
         next["field"] = field;
         store.commit_plain(1, &next, false, false).unwrap();
+        let kept = if is_kept {
+            vec![text(&sandbox.legacy())]
+        } else {
+            vec![]
+        };
+        assert_eq!(store.load().unwrap().unimported, kept, "case {index}");
         clean(store.commit_vault(2, &envelope("v", 1, 1), false).unwrap());
-        assert_eq!(sandbox.legacy().exists(), is_kept);
+        assert_eq!(store.load().unwrap().unimported, kept, "case {index}");
+        assert_eq!(sandbox.legacy().exists(), is_kept, "case {index}");
     }
+}
+
+/// The comparison runs at every load, so it must not grow with the square of the entries.
+#[test]
+fn comparing_a_large_old_database_is_fast() {
+    let sandbox = Sandbox::new();
+    write_legacy(&sandbox);
+    let entries = |from: usize| {
+        (from..20_000)
+            .map(|id| json!({ "id": id.to_string(), "name": format!("entry {id}") }))
+            .collect::<Vec<_>>()
+    };
+    put(
+        &Connection::open(sandbox.legacy().join("familiweave.db")).unwrap(),
+        "motifs",
+        &json!(entries(1)).to_string(),
+    );
+    let store = sandbox.store();
+    store.load().unwrap();
+    let mut next = snapshot("unused");
+    next["motifs"] = json!(entries(0));
+    store.commit_plain(1, &next, false, false).unwrap();
+    let started = Instant::now();
+    assert_eq!(store.load().unwrap().unimported, Vec::<String>::new());
+    // Well under a second in a debug build; the quadratic version took minutes.
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    eprintln!("load with 20000 old entries: {:?}", started.elapsed());
+}
+
+/// Its records may have been deleted in the vault since, which nobody can see here.
+#[test]
+fn an_old_database_that_is_put_back_after_its_deletion_is_kept() {
+    let sandbox = Sandbox::new();
+    write_legacy(&sandbox);
+    let path = sandbox.legacy().join("familiweave.db");
+    let backup = fs::read(&path).unwrap();
+    let store = sandbox.store();
+    store.load().unwrap();
+    block_vacuum(&store, true);
+    let result = store.commit_vault(1, &envelope("v", 1, 1), false).unwrap();
+    assert_eq!(result.remnants, Remnants::Traces);
+    assert!(!path.exists());
+    fs::create_dir_all(sandbox.legacy()).unwrap();
+    fs::write(&path, backup).unwrap();
+    block_vacuum(&store, false);
+    let result = store.commit_vault(2, &envelope("v", 1, 2), false).unwrap();
+    assert_eq!(result.unimported, [text(&sandbox.legacy())]);
+    assert!(path.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_instance_names_the_same_leftovers() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+    write_legacy(&sandbox);
+    let (first, second) = (sandbox.store(), sandbox.store());
+    first.load().unwrap();
+    second.load().unwrap();
+    fs::set_permissions(sandbox.legacy(), fs::Permissions::from_mode(0o500)).unwrap();
+    let result = first.commit_vault(1, &envelope("v", 1, 1), false).unwrap();
+    let state = second.load().unwrap();
+    fs::set_permissions(sandbox.legacy(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(result.leftovers.len(), 1);
+    assert_eq!(state.leftovers, result.leftovers);
 }
 
 #[test]
@@ -1563,37 +1669,27 @@ fn a_second_instance_sees_what_the_first_could_not_clean_up() {
     assert_eq!(state.unimported, [text(export.parent().unwrap())]);
 }
 
+#[cfg(unix)]
 #[test]
 fn an_interrupted_clean_up_resumes_at_the_next_start() {
+    use std::os::unix::fs::PermissionsExt;
     let sandbox = Sandbox::new();
     write_legacy(&sandbox);
     let store = sandbox.store();
     store.load().unwrap();
-    let verified = |raw: &Connection| -> String {
-        raw.query_row(
-            "SELECT value FROM local_meta WHERE key = 'legacy_verified'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap()
-    };
-    let verified = verified(&sandbox.raw());
+    // What the commit writes in its transaction before any clean-up.
+    fs::set_permissions(sandbox.legacy(), fs::Permissions::from_mode(0o500)).unwrap();
     store.commit_vault(1, &envelope("v", 1, 1), false).unwrap();
     drop(store);
+    fs::set_permissions(sandbox.legacy(), fs::Permissions::from_mode(0o700)).unwrap();
     // The state after a kill between the commit and the clean-up.
-    write_legacy(&sandbox);
-    for (key, value) in [
-        ("pending_cleanup", "vacuum"),
-        ("legacy_verified", &verified),
-    ] {
-        sandbox
-            .raw()
-            .execute(
-                "INSERT INTO local_meta (key, value) VALUES (?1, ?2)",
-                (key, value),
-            )
-            .unwrap();
-    }
+    sandbox
+        .raw()
+        .execute(
+            "UPDATE local_meta SET value = 'vacuum' WHERE key = 'pending_cleanup'",
+            [],
+        )
+        .unwrap();
     assert_eq!(sandbox.store().load().unwrap().mode, Mode::Vault);
     assert!(!sandbox.legacy().exists());
     assert!(

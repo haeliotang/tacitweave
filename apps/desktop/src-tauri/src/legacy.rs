@@ -52,6 +52,8 @@ impl ToSql for Cell {
 }
 
 type Rows = Vec<(Cell, Cell)>;
+/// Path of a database to the digest of the rows that were compared.
+type Verified = BTreeMap<String, String>;
 
 pub struct Database {
     path: PathBuf,
@@ -64,7 +66,7 @@ impl Database {
         self.rows.as_ref().map_or(true, holds_records)
     }
 
-    fn is_verified(&self, verified: &BTreeMap<String, String>) -> bool {
+    fn is_verified(&self, verified: &Verified) -> bool {
         !self.holds_records()
             || self.rows.as_ref().is_ok_and(|rows| {
                 verified.get(&files::describe(&self.path)) == Some(&fingerprint(rows))
@@ -105,16 +107,14 @@ fn read_rows(connection: &Connection) -> Result<Rows, String> {
         .map_err(db_error)
 }
 
-fn read_database(path: &Path) -> Result<Rows, String> {
+fn read_database(path: &Path, patience: Duration) -> Result<Rows, String> {
     // Read-write, because an interrupted older app may have left a journal to roll back.
     let connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(db_error)?;
-    connection
-        .busy_timeout(Duration::from_secs(5))
-        .map_err(db_error)?;
+    connection.busy_timeout(patience).map_err(db_error)?;
     let integrity: String = connection
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .map_err(db_error)?;
@@ -135,14 +135,15 @@ fn read_database(path: &Path) -> Result<Rows, String> {
     }
 }
 
-pub fn read_all(locations: &Locations) -> Vec<Database> {
+/// A database that stays locked longer than `patience` counts as unreadable.
+pub fn read_all(locations: &Locations, patience: Duration) -> Vec<Database> {
     locations
         .legacy_data
         .iter()
         .flat_map(|directory| files::LEGACY_DATABASE_NAMES.map(|name| directory.join(name)))
         .filter(|path| files::is_present(path) && !locations.is_current(path))
         .map(|path| Database {
-            rows: read_database(&path),
+            rows: read_database(&path, patience),
             path,
         })
         .collect()
@@ -162,7 +163,7 @@ pub fn source(databases: &[Database]) -> Result<Option<(&Path, &Rows)>, String> 
     }
 }
 
-fn read_verified(connection: &Connection) -> Result<BTreeMap<String, String>, String> {
+fn read_verified(connection: &Connection) -> Result<Verified, String> {
     let text: Option<String> = connection
         .query_row(
             "SELECT value FROM local_meta WHERE key = ?1",
@@ -176,10 +177,7 @@ fn read_verified(connection: &Connection) -> Result<BTreeMap<String, String>, St
         .unwrap_or_default())
 }
 
-fn write_verified(
-    connection: &Connection,
-    verified: &BTreeMap<String, String>,
-) -> Result<(), String> {
+pub fn write_verified(connection: &Connection, verified: &Verified) -> Result<(), String> {
     let text = serde_json::to_string(verified).map_err(|error| error.to_string())?;
     set_meta(connection, VERIFIED, &text)
 }
@@ -220,55 +218,87 @@ pub fn import(connection: &mut Connection, databases: &[Database]) -> Result<(),
     transaction.commit().map_err(db_error)
 }
 
-/// Whether the current row still has every entry of the old one. An entry with the
-/// same id counts, because the user may have edited it here; a missing one does not.
-fn is_covered(old: &(Cell, Cell), current: &Rows) -> bool {
-    if is_empty_row(&old.0, &old.1) || current.contains(old) {
-        return true;
+/// The entries of a row as text with one spelling per value, and the fields of
+/// the layout except node positions, which are not records.
+fn contents(cell: &Cell) -> Option<BTreeSet<String>> {
+    match serde_json::from_slice(&cell.bytes).ok()? {
+        Value::Array(entries) => Some(entries.iter().map(Value::to_string).collect()),
+        Value::Object(layout) => Some(
+            layout
+                .iter()
+                .filter(|(name, _)| *name != "positions")
+                .flat_map(|(name, value)| match value {
+                    Value::Array(entries) => entries
+                        .iter()
+                        .map(|entry| format!("{name}:{entry}"))
+                        .collect(),
+                    other => vec![format!("{name}:{other}")],
+                })
+                .collect(),
+        ),
+        _ => None,
     }
-    let entries = |cell: &Cell| -> Option<Vec<Value>> {
-        match serde_json::from_slice(&cell.bytes).ok()? {
-            Value::Array(entries) => Some(entries),
-            // The layout: positions are not records, links are.
-            Value::Object(mut layout) => match layout.remove("links")? {
-                Value::Array(links) => Some(links),
-                _ => None,
-            },
-            _ => None,
-        }
-    };
-    let id = |entry: &Value| {
-        ["id", "captureId"]
-            .iter()
-            .find_map(|name| entry.get(name)?.as_str().map(String::from))
-    };
-    let Some(new) = current.iter().find(|row| row.0 == old.0) else {
-        return false;
-    };
-    let (Some(old), Some(new)) = (entries(&old.1), entries(&new.1)) else {
-        return false;
-    };
-    let ids = new.iter().filter_map(id).collect::<BTreeSet<_>>();
-    old.iter()
-        .all(|entry| new.contains(entry) || id(entry).is_some_and(|id| ids.contains(&id)))
 }
 
-/// Remembers every database whose records are all in the current one, because
-/// they can no longer be compared once the vault is created. Replaces earlier
-/// results: the current rows may have lost records since. Not for a vault.
-pub fn verify(connection: &Connection, databases: &[Database]) -> Result<(), String> {
-    let mut verified = BTreeMap::new();
-    if !databases.is_empty() {
-        let current = read_rows(connection)?;
-        for database in databases {
-            if let Ok(rows) = &database.rows
-                && rows.iter().all(|row| is_covered(row, &current))
-            {
-                verified.insert(files::describe(&database.path), fingerprint(rows));
+/// The databases whose every entry is, with the same content, also in the current
+/// rows. An entry with the same id but other content may be the only copy.
+pub fn covered(connection: &Connection, databases: &[Database]) -> Result<Verified, String> {
+    let mut verified = Verified::new();
+    if databases.is_empty() {
+        return Ok(verified);
+    }
+    let current = read_rows(connection)?;
+    let mut parsed = Vec::<(&Cell, Option<BTreeSet<String>>)>::new();
+    for database in databases {
+        let Ok(rows) = &database.rows else { continue };
+        let mut is_covered = true;
+        for row in rows {
+            if is_empty_row(&row.0, &row.1) || current.contains(row) {
+                continue;
+            }
+            let Some((key, value)) = current.iter().find(|(key, _)| *key == row.0) else {
+                is_covered = false;
+                break;
+            };
+            if !parsed.iter().any(|(known, _)| *known == key) {
+                parsed.push((key, contents(value)));
+            }
+            let new = parsed.iter().find(|(known, _)| *known == key);
+            let new = new.and_then(|(_, contents)| contents.as_ref());
+            is_covered = match (contents(&row.1), new) {
+                (Some(old), Some(new)) => old.is_subset(new),
+                _ => false,
+            };
+            if !is_covered {
+                break;
             }
         }
+        if is_covered {
+            verified.insert(files::describe(&database.path), fingerprint(rows));
+        }
     }
-    if verified == read_verified(connection)? {
+    Ok(verified)
+}
+
+/// What may be deleted: for a vault, what was compared while it was created.
+pub fn verified(connection: &Connection, databases: &[Database]) -> Result<Verified, String> {
+    match read_vault(connection)? {
+        (_, Some(_)) => read_verified(connection),
+        _ => covered(connection, databases),
+    }
+}
+
+/// A database that is put back later must be compared again, so its mark goes
+/// with its files.
+pub fn forget_deleted(connection: &Connection) -> Result<(), String> {
+    let mut verified = read_verified(connection)?;
+    let before = verified.len();
+    verified.retain(|path, _| {
+        files::database_files(Path::new(path))
+            .iter()
+            .any(|file| files::is_present(file))
+    });
+    if verified.len() == before {
         return Ok(());
     }
     write_verified(connection, &verified)
@@ -282,12 +312,7 @@ pub struct Survey {
 }
 
 /// Sorts what earlier versions left behind.
-pub fn survey(
-    connection: &Connection,
-    locations: &Locations,
-    databases: &[Database],
-) -> Result<Survey, String> {
-    let verified = read_verified(connection)?;
+pub fn survey(verified: &Verified, locations: &Locations, databases: &[Database]) -> Survey {
     // A verified database that is gone may have left a journal in an interrupted clean-up.
     let is_settled = |path: &Path| {
         databases
@@ -295,7 +320,7 @@ pub fn survey(
             .find(|database| database.path == path)
             .map_or_else(
                 || verified.contains_key(&files::describe(path)),
-                |own| own.is_verified(&verified),
+                |own| own.is_verified(verified),
             )
     };
     let mut deletable = Vec::new();
@@ -355,5 +380,5 @@ pub fn survey(
             kept.push(path);
         }
     }
-    Ok(Survey { deletable, kept })
+    Survey { deletable, kept }
 }

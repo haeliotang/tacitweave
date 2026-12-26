@@ -10,7 +10,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, Transactio
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
@@ -28,6 +28,10 @@ pub const MAX_PLAINTEXT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_ENVELOPE_BYTES: usize = (MAX_PLAINTEXT_BYTES + 16).div_ceil(3) * 4 + 64 * 1024;
 
 const BUSY: &str = "database_busy";
+/// How long to wait for another program that uses an old database.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// The same for a mere look at every load.
+const SHORT_PATIENCE: Duration = Duration::from_millis(200);
 /// Set in the transaction that creates the vault and removed once no plaintext
 /// copy is left, so that an interrupted clean-up is resumed.
 const PENDING_CLEANUP: &str = "pending_cleanup";
@@ -277,7 +281,7 @@ struct Opened {
 fn open(locations: &Locations) -> Result<Opened, String> {
     files::prepare_directory(locations)?;
     let _lock = files::startup_lock(locations)?;
-    let databases = legacy::read_all(locations);
+    let databases = legacy::read_all(locations, PATIENCE);
     let may_import = !files::is_legacy_import_disabled(locations);
     if may_import && !files::is_present(&locations.database()) {
         // Before an empty database exists that would look like a new start.
@@ -290,10 +294,8 @@ fn open(locations: &Locations) -> Result<Opened, String> {
     if may_import {
         legacy::import(&mut connection, &databases)?;
     }
-    if read_vault(&connection)?.1.is_none() {
-        legacy::verify(&connection, &databases)?;
-    }
-    let survey = legacy::survey(&connection, locations, &databases)?;
+    let verified = legacy::verified(&connection, &databases)?;
+    let survey = legacy::survey(&verified, locations, &databases);
     let mut opened = Opened {
         connection,
         unimported: describe_all(&survey.kept),
@@ -511,7 +513,7 @@ fn commit_vault(
     }
     let next = envelope_head(envelope).ok_or("invalid_envelope")?;
     let databases = match read_vault(connection)? {
-        (_, None) => legacy::read_all(locations),
+        (_, None) => legacy::read_all(locations, PATIENCE),
         _ => Vec::new(),
     };
     let transaction = immediate(connection)?;
@@ -524,7 +526,8 @@ fn commit_vault(
     }
     if stored.envelope.is_none() {
         // Against the rows that this vault replaces, not those of the last start.
-        legacy::verify(&transaction, &databases)?;
+        let covered = legacy::covered(&transaction, &databases)?;
+        legacy::write_verified(&transaction, &covered)?;
     }
     if stored.envelope.is_none() || stored.has_plaintext || stored.has_legacy {
         set_meta(&transaction, PENDING_CLEANUP, "vacuum")?;
@@ -579,10 +582,20 @@ fn finish_cleanup(opened: &mut Opened, locations: &Locations) {
     if let Err(error) = files::disable_legacy_import(locations) {
         eprintln!("could not disable the legacy import: {error}");
     }
-    match legacy::survey(connection, locations, &legacy::read_all(locations)) {
-        Ok(survey) => {
-            opened.leftovers = files::remove_all(&survey.deletable);
+    let databases = legacy::read_all(locations, PATIENCE);
+    let checked = read_vault(connection)
+        .and_then(|(_, envelope)| Ok((envelope, legacy::verified(connection, &databases)?)));
+    match checked {
+        Ok((envelope, verified)) => {
+            let survey = legacy::survey(&verified, locations, &databases);
             opened.unimported = describe_all(&survey.kept);
+            // Without a vault the old copies are not in the way.
+            if envelope.is_some() {
+                opened.leftovers = files::remove_all(&survey.deletable);
+                if let Err(error) = legacy::forget_deleted(connection) {
+                    eprintln!("could not update the clean-up state: {error}");
+                }
+            }
         }
         Err(error) => {
             // Nothing was deleted, and the clean-up stays pending.
@@ -600,35 +613,41 @@ fn finish_cleanup(opened: &mut Opened, locations: &Locations) {
 }
 
 /// Another instance may have changed the database or the old places meanwhile.
-/// Deletes nothing.
-fn refresh(opened: &mut Opened, locations: &Locations) {
-    let connection = &opened.connection;
-    let databases = legacy::read_all(locations);
-    let current = read_vault(connection)
-        .and_then(|(_, envelope)| match envelope {
-            Some(_) => Ok(()),
-            None => legacy::verify(connection, &databases),
-        })
-        .and_then(|()| {
-            Ok((
-                legacy::survey(connection, locations, &databases)?,
-                pending_step(connection)?,
-            ))
-        });
-    match current {
-        Ok((survey, step)) => {
+/// Writes and deletes nothing.
+fn refresh(opened: &mut Opened, locations: &Locations) -> Result<(), String> {
+    let databases = legacy::read_all(locations, SHORT_PATIENCE);
+    // One transaction, so that all answers describe the same moment.
+    let look = || {
+        let transaction = opened
+            .connection
+            .unchecked_transaction()
+            .map_err(db_error)?;
+        let step = match read_vault(&transaction)? {
+            (_, Some(_)) => pending_step(&transaction)?,
+            _ => None,
+        };
+        Ok((legacy::verified(&transaction, &databases)?, step))
+    };
+    match look() {
+        Ok((verified, step)) => {
+            let survey = legacy::survey(&verified, locations, &databases);
             opened.unimported = describe_all(&survey.kept);
-            opened
-                .leftovers
-                .retain(|path| files::is_present(Path::new(path)));
+            opened.leftovers = match step {
+                Some(_) => files::still_there(&survey.deletable),
+                None => Vec::new(),
+            };
             opened.remnants = match step.as_deref() {
                 Some("vacuum") => Remnants::Traces,
                 _ => Remnants::None,
             };
+            Ok(())
         }
+        // The records cannot be read now either, so do not wait a second time.
+        Err(error) if error == BUSY => Err(error),
         Err(error) => {
             eprintln!("could not check the old copies: {error}");
             opened.unimported = locations.occupied_old_places();
+            Ok(())
         }
     }
 }
@@ -708,7 +727,7 @@ impl Store {
         let is_open = slot.is_some();
         let opened = self.open(&mut slot)?;
         if is_open {
-            refresh(opened, &self.locations);
+            refresh(opened, &self.locations)?;
         }
         Ok(LoadedState {
             unimported: opened.unimported.clone(),

@@ -279,9 +279,18 @@ pub fn describe(path: &Path) -> String {
 /// A directory stays while an earlier path inside it does. One failure does not
 /// stop the others.
 pub fn remove_all(paths: &[PathBuf]) -> Vec<String> {
+    remaining(paths, remove)
+}
+
+/// The same report without removing anything.
+pub fn still_there(paths: &[PathBuf]) -> Vec<String> {
+    remaining(paths, |path| !is_present(path))
+}
+
+fn remaining(paths: &[PathBuf], is_gone: impl Fn(&Path) -> bool) -> Vec<String> {
     let mut left = Vec::<&PathBuf>::new();
     for path in paths {
-        if !left.iter().any(|inner| inner.starts_with(path)) && !remove(path) {
+        if !left.iter().any(|inner| inner.starts_with(path)) && !is_gone(path) {
             left.push(path);
         }
     }
