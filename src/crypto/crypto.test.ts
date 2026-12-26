@@ -13,6 +13,9 @@ import { argon2id, hkdf, hmacSha256, importAeadKey, open, randomBytes } from './
 import envelopeVector from './vectors/envelope-v2.json'
 import legacyVector from './vectors/legacy-v0.1.5.json'
 
+// Several tests run Argon2id at the shipped cost, which takes long on a busy machine.
+vi.setConfig({ testTimeout: 60_000 })
+
 const hex = (text: string) => Uint8Array.from(text.replace(/\s/g, '').match(/../g) ?? [], byte => parseInt(byte, 16))
 const passphrase = 'correct horse 7'
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
@@ -142,11 +145,11 @@ describe('envelope', () => {
 
   it('rotation keeps the vault identity and locks out the old secrets', async () => {
     const first = await make({ v: 1 })
-    const second = await make({ v: 1 }, { passphrase: 'a new passphrase 9', previous: first.session })
+    const second = await make({ v: 1 }, { passphrase: 'a new teapot 9', previous: first.session })
     expect(second.envelope).toMatchObject({ vaultId: first.envelope.vaultId, keyEpoch: 2, revision: 2 })
     await expect(unlock(second.envelope)).rejects.toMatchObject({ code: 'wrong_secret' })
     await expect(openEnvelope(second.envelope, { kind: 'recovery', value: first.recoveryKey! }, 'local-vault', fast)).rejects.toMatchObject({ code: 'wrong_secret' })
-    expect((await unlock(second.envelope, 'a new passphrase 9')).value).toEqual({ v: 1 })
+    expect((await unlock(second.envelope, 'a new teapot 9')).value).toEqual({ v: 1 })
   })
 
   it('keeps purposes apart', async () => {
@@ -203,6 +206,21 @@ describe('secrets and encodings', () => {
     for (const weak of ['', '2468', 'short77', '20261226', 'aaaaaaaaaaaa', 'abababababab', '123456789012', '210987654321', 'abcdefghijkl', 'password2026', 'Qwerty!!99']) expect(() => assertNewPassphrase(weak, 'unlock'), weak).toThrow('weak_secret')
     for (const good of ['correct horse', '河边的旧木门没有锁', '739201846275']) expect(() => assertNewPassphrase(good, 'unlock'), good).not.toThrow()
     expect(() => assertNewPassphrase('correct horse', 'backup')).toThrow('weak_secret')
+  })
+  it('rejects common words, keyboard runs and repetition, also disguised, padded or combined', () => {
+    const weak = [
+      'passwordpassword', 'password1password2', 'iloveyou iloveyou', 'tacitweave tacitweave', '1234567812345678', 'qwertyuiopasdfg',
+      'P@$$w0rd!P4ssw0rd', 'password20261226', 'my.password.2026', 'letmein-welcome-admin', 'horse42 horse42 horse42', '1qaz2wsx3edc4rfv', '我爱你我爱你我爱你我爱你我爱你', 'pppppppassword!!!!!!',
+    ]
+    for (const text of weak) {
+      expect(() => assertNewPassphrase(text, 'unlock'), text).toThrow('weak_secret')
+      expect(() => assertNewPassphrase(text, 'backup'), text).toThrow('weak_secret')
+    }
+    for (const text of ['123412341234', 'qwertyuiop', '1234qwer', 'Passw0rd', 'p@ssword1', 'poiuytrewq', 'adm1n!2026', 'kettle kettle']) expect(() => assertNewPassphrase(text, 'unlock'), text).toThrow('weak_secret')
+    // A pattern does not spoil a passphrase that is long enough without it.
+    const good = ['password river kettle', 'correct horse battery', 'liberty of the old property', 'violet kettle violet kettle', '河边的旧木门没有锁河边的旧木门没有锁', 'x7#vQ2k!m9@Tz4$Lp']
+    for (const text of good) expect(() => assertNewPassphrase(text, 'backup'), text).not.toThrow()
+    for (const text of ['k7#vQ2x!', 'violet kettle 42', 'banana boat 9']) expect(() => assertNewPassphrase(text, 'unlock'), text).not.toThrow()
   })
   it('detects a mistyped recovery key', async () => {
     const { recoveryKey } = await make()

@@ -38,6 +38,9 @@ export interface SignalSession {
   }
 }
 
+/** Not Math.max(...gaps): a long capture has more samples than a call may have arguments. */
+const largestGap = (gaps: number[]) => gaps.length ? gaps.reduce((largest, gap) => Math.max(largest, gap)) : null
+
 export function createSignalSession(timeline: SignalTimeline, now = new Date().toISOString(), id: string = crypto.randomUUID()): SignalSession {
   const summary = summarizeTimeline(timeline)
   const ordered = [...timeline.samples].sort((left, right) => left.tMs - right.tMs)
@@ -49,14 +52,14 @@ export function createSignalSession(timeline: SignalTimeline, now = new Date().t
       sampleCount: samples.length,
       firstMs: samples[0]?.tMs ?? 0,
       lastMs: samples[samples.length - 1]?.tMs ?? 0,
-      maxGapMs: gaps.length ? Math.max(...gaps) : null,
+      maxGapMs: largestGap(gaps),
     }
   })
   const gaps = ordered.slice(1).map((sample, index) => sample.tMs - ordered[index].tMs)
   const quality = {
     firstSampleMs: ordered[0]?.tMs ?? 0,
     lastSampleMs: ordered[ordered.length - 1]?.tMs ?? 0,
-    maxGapMs: gaps.length ? Math.max(...gaps) : null,
+    maxGapMs: largestGap(gaps),
     gapsOverOneSecond: gaps.filter(gap => gap > 1000).length,
     samplesPerSecond: summary.durationSec > 0 ? Number((summary.sampleCount / summary.durationSec).toFixed(3)) : 0,
   }

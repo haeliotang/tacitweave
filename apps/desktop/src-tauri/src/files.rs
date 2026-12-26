@@ -1,14 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Everything the host does on the file system: private modes, the import of
-//! databases left by earlier bundle identifiers, removal of old copies, export.
-use crate::storage::{MAX_ENVELOPE_BYTES, db_error};
-use rusqlite::{Connection, OpenFlags};
+//! Everything the host does on the file system: private modes, removal of old
+//! copies, export.
 use std::{
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Write},
+    iter,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 pub const DATABASE_NAME: &str = "tacitweave.db";
@@ -17,8 +15,11 @@ const LEGACY_BUNDLE_IDS: &[&str] = &[
     "com.iceptless.familiweave",
     "com.iceptless.tacitweave",
 ];
-const LEGACY_DATABASE_NAMES: &[&str] = &["familiweave.db", DATABASE_NAME];
+pub const LEGACY_DATABASE_NAMES: [&str; 2] = ["familiweave.db", DATABASE_NAME];
 const DATABASE_SUFFIXES: &[&str] = &["", "-journal", "-wal", "-shm"];
+/// A raw export can hold a full vault, a second one with unsaved changes, and
+/// old copies. The same limit as `maxImportBytes`.
+pub const MAX_EXPORT_BYTES: usize = 128 * 1024 * 1024;
 
 pub struct Locations {
     pub data: PathBuf,
@@ -54,10 +55,6 @@ impl Locations {
         self.data.join(DATABASE_NAME)
     }
 
-    fn migrating(&self) -> PathBuf {
-        self.data.join("tacitweave.db.migrating")
-    }
-
     /// Once present, legacy databases are never imported again.
     fn import_marker(&self) -> PathBuf {
         self.data.join("legacy-import-disabled")
@@ -73,7 +70,7 @@ fn file_error(error: std::io::Error) -> String {
 }
 
 /// Unlike `Path::exists`, this reports broken links and unreadable entries as present.
-fn is_present(path: &Path) -> bool {
+pub fn is_present(path: &Path) -> bool {
     !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound)
 }
 
@@ -144,94 +141,8 @@ pub fn create_database_file(path: &Path) -> Result<(), String> {
         .map_err(file_error)
 }
 
-/// Copies the first legacy database that holds records. The source is kept; it
-/// is removed when the vault is created or all data is cleared.
-pub fn import_legacy_database(locations: &Locations) -> Result<(), String> {
-    if is_present(&locations.database()) || is_present(&locations.import_marker()) {
-        return Ok(());
-    }
-    for directory in &locations.legacy_data {
-        for name in LEGACY_DATABASE_NAMES {
-            let source = directory.join(name);
-            if !is_present(&source) {
-                continue;
-            }
-            let imported = copy_database(&source, &locations.migrating())
-                .map_err(|error| format!("legacy_migration_failed: {error}"))?;
-            if imported {
-                fs::rename(locations.migrating(), locations.database())
-                    .and_then(|()| sync_directory(&locations.data))
-                    .map_err(|error| format!("legacy_migration_failed: {error}"))?;
-                return Ok(());
-            }
-        }
-    }
-    Ok(())
-}
-
-fn count_state_rows(connection: &Connection) -> Result<i64, String> {
-    let exists: bool = connection
-        .query_row(
-            "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'local_state'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(db_error)?;
-    if !exists {
-        return Ok(0);
-    }
-    connection
-        .query_row("SELECT count(*) FROM local_state", [], |row| row.get(0))
-        .map_err(db_error)
-}
-
-/// Returns false when the source holds no records.
-fn copy_database(source: &Path, target: &Path) -> Result<bool, String> {
-    // Read-write, because an interrupted older app may have left a journal to roll back.
-    let connection = Connection::open_with_flags(
-        source,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(db_error)?;
-    connection
-        .busy_timeout(Duration::from_secs(5))
-        .map_err(db_error)?;
-    let expected = count_state_rows(&connection)?;
-    if expected == 0 {
-        return Ok(false);
-    }
-    if is_present(target) {
-        fs::remove_file(target).map_err(file_error)?;
-    }
-    create_database_file(target)?;
-    connection
-        .execute(
-            "VACUUM INTO ?1",
-            [target.to_str().ok_or("path_not_unicode")?],
-        )
-        .map_err(db_error)?;
-    let copy = Connection::open(target).map_err(db_error)?;
-    let integrity: String = copy
-        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
-        .map_err(db_error)?;
-    if integrity != "ok" || count_state_rows(&copy)? != expected {
-        return Err("copy_verification_failed".into());
-    }
-    drop(copy);
-    OpenOptions::new()
-        .write(true)
-        .open(target)
-        .and_then(|file| file.sync_all())
-        .map_err(file_error)?;
-    Ok(true)
-}
-
-fn sync_directory(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    File::open(path)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
+pub fn is_legacy_import_disabled(locations: &Locations) -> bool {
+    is_present(&locations.import_marker())
 }
 
 pub fn disable_legacy_import(locations: &Locations) -> Result<(), String> {
@@ -261,15 +172,16 @@ fn remove(path: &Path) -> bool {
     !is_present(path)
 }
 
-fn describe(path: &Path) -> String {
+pub fn describe(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Removes every plaintext copy outside the current database and returns the
-/// paths that are still there. One failure does not stop the others.
-pub fn remove_old_copies(locations: &Locations) -> Vec<String> {
+/// Removes every plaintext copy outside the current database, except `kept`, and
+/// returns the paths that are still there. One failure does not stop the others.
+pub fn remove_old_copies(locations: &Locations, kept: &[PathBuf]) -> Vec<String> {
     for directory in &locations.legacy_data {
-        if fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir()) {
+        let is_directory = fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir());
+        if is_directory && !kept.contains(directory) {
             // The records go first, in case something else in the directory cannot be removed.
             for name in LEGACY_DATABASE_NAMES {
                 for suffix in DATABASE_SUFFIXES {
@@ -278,11 +190,10 @@ pub fn remove_old_copies(locations: &Locations) -> Vec<String> {
             }
         }
     }
-    [locations.exports(), locations.migrating()]
-        .iter()
+    iter::once(&locations.exports())
         .chain(&locations.legacy_data)
         .chain(&locations.legacy_web)
-        .filter(|path| !remove(path))
+        .filter(|path| !kept.contains(path) && !remove(path))
         .map(|path| describe(path))
         .collect()
 }
@@ -325,7 +236,7 @@ fn is_windows_device(stem: &str) -> bool {
 
 pub fn write_export(directory: &Path, name: &str, contents: &str) -> Result<PathBuf, String> {
     let (stem, extension) = export_name(name)?;
-    if contents.len() > MAX_ENVELOPE_BYTES {
+    if contents.len() > MAX_EXPORT_BYTES {
         return Err("payload_too_large".into());
     }
     fs::create_dir_all(directory).map_err(file_error)?;

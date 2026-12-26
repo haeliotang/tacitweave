@@ -56,7 +56,8 @@ manifest 只记录本地文件 hash，不打包原始数据，也不把“有 ha
 ## 验证
 
 ```bash
-pnpm evidence:verify --manifest bundle/manifest.json --root bundle
+pnpm evidence:verify --manifest bundle/manifest.json --root bundle \
+  --expect-manifest-sha256 <已公布的 manifest.json SHA-256>
 ```
 
 验证：

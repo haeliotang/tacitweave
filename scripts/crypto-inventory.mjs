@@ -7,7 +7,9 @@
  *   node scripts/crypto-inventory.mjs --check
  *
  * It finds direct, readable uses. It is a guard against drift, not a proof that
- * no cryptography is hidden in a dependency or built from computed names.
+ * no cryptography is hidden in a dependency or built from computed names. A name
+ * that reaches a primitive through a variable is compared only with the
+ * forbidden algorithms, not with the allow list.
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
@@ -16,16 +18,23 @@ import { isDeepStrictEqual } from 'node:util'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 
-/** The only files that may call primitives. Tests may too, but not with forbidden algorithms. */
-export const primitiveFiles = [
-  'src/crypto/provider.ts',
-  'src/crypto/legacy.ts',
-  'src/evidence-manifest.ts',
-  'scripts/envelope-reference.mjs',
-  'scripts/make-updater-manifest.mjs',
-  'scripts/release-signature.mjs',
-  'rust/crates/tacitweave-ops/src/capture.rs',
-]
+/**
+ * The only files that may call primitives, each with every module and every name
+ * it may use. Tests may call primitives too, but not with forbidden algorithms.
+ */
+const allowedNames = {
+  'src/crypto/provider.ts': ['@noble/hashes/argon2.js', 'AES-GCM', 'HKDF', 'HMAC', 'SHA-256', 'raw', 'encrypt', 'decrypt', 'deriveBits', 'sign'],
+  'src/crypto/legacy.ts': ['PBKDF2', 'SHA-256', 'AES-GCM', 'raw', 'deriveKey', 'decrypt'],
+  'src/evidence-manifest.ts': ['node:crypto', 'sha256'],
+  'scripts/envelope-reference.mjs': ['node:crypto', 'argon2id', 'aes-256-gcm', 'sha256'],
+  'scripts/make-updater-manifest.mjs': ['node:crypto', 'Ed25519', 'OKP', 'jwk', 'blake2b512'],
+  // CBC only encrypts the PEM files of the offline keys; Node.js offers no authenticated mode there.
+  'scripts/release-signature.mjs': ['node:crypto', 'sha256', 'der', 'spki', 'aes-256-cbc'],
+  // A measurement tool; it times the provider functions directly.
+  'scripts/crypto-benchmark.ts': ['node:crypto', 'src/crypto/provider', 'ed25519'],
+  'rust/crates/tacitweave-ops/src/capture.rs': ['sha2'],
+}
+export const primitiveFiles = Object.keys(allowedNames)
 const publicModules = ['src/crypto/index', 'src/crypto', 'src/crypto/bridge-auth']
 const lockFiles = ['pnpm-lock.yaml', 'rust/Cargo.lock', 'apps/desktop/src-tauri/Cargo.lock']
 // These two contain the forbidden names themselves.
@@ -34,36 +43,70 @@ const ownFiles = ['scripts/crypto-inventory.mjs', 'scripts/crypto-inventory.test
 const forbidden = [
   ['MD5', /md-?5(?!\d)/i],
   ['SHA-1', /sha-?1(?!\d)/i],
-  ['DES', /(?<![a-z])(?:3des|des3?-(?:ede|cbc|ecb)\S*|desede|tripledes)(?![a-z])|^des3?$/i],
+  ['DES', /(?<![a-z])(?:3des|des3?-(?:ede|cbc|ecb|cfb|ofb)\S*|desede|tripledes|tdes\w*)(?![a-z])|^des3?$|\bdes::/i],
   ['RC4', /(?<![a-z])(?:rc4|arcfour)(?![a-z])/i],
   ['ECB', /(?<![a-z])ecb(?![a-z])/i],
   ['RSA', /(?<![a-z])(?:rsa(?:-?(?:oaep|pss|ssa\S*))?|rsassa\S*)(?![a-z])/i],
-  ['ECDSA/ECDH', /(?<![a-z])(?:ecdsa|ecdhe?)(?![a-z])|create(?:ECDH|DiffieHellman)|(?<![a-z0-9])(?:secp|prime)256\w*/i],
+  ['ECDSA/ECDH', /(?<![a-z])(?:ecdsa|ecdhe?)(?![a-z])|create(?:ECDH|DiffieHellman)|^ec$|(?<![a-z0-9])(?:(?:secp|prime|sect|brainpoolp)\d{3}\w*|p-?(?:256|384|521)(?!\d))/i],
 ]
-const cryptoModule = /^(?:node:crypto|crypto|node:tls|tls|@noble\/.+|@stablelib\/.+|@peculiar\/.+|(?:crypto-|libsodium|hash-wasm|argon2|bcrypt|scrypt|pbkdf2|tweetnacl|node-forge|node-rsa|elliptic|jose|jsonwebtoken|jsrsasign|sjcl|openpgp).*)$/
-const cryptoCrates = 'aes(?:-\\w+)?|argon2|blake[23]\\w*|block-buffer|chacha20\\w*|cipher|cpufeatures|crypto-common|curve25519-\\w+|digest|ed25519\\w*|getrandom|hkdf|hmac|md-?5|minisign\\w*|native-tls|openssl(?:-\\w+)?|orion|p(?:256|384|521)|pbkdf2|rand(?:_\\w+)?|ring|rsa|rustls\\S*|scrypt|sha-?1\\w*|sha[23]|signature|sodiumoxide|subtle|x25519\\S*|zeroize'
-const cryptoCrate = new RegExp(`^(?:${cryptoCrates})$`)
-const cryptoPath = new RegExp(`\\b(?:${cryptoCrates.replaceAll('-', '_').replaceAll('-?', '_?')})::`)
+/**
+ * Packages, crates and modules whose name suggests cryptography. Deliberately
+ * broad: a match only means that somebody must review it and list it.
+ */
+const cryptoName = new RegExp([
+  'crypt|cipher|hash|digest|hmac|hkdf|pbkdf|argon|blake|chacha|salsa|poly1305|keccak|ripemd|random|entropy|25519|ed448|x448|secp\\d|elliptic|curve|ecdsa|ecdh|ecies',
+  'openssl|boring|rustls|sodium|nacl|openpgp|jsonwebtoken|x509|pkcs|jwt|minisign|zeroize|kyber|dilithium|sphincs|ml-?kem|ml-?dsa|slh-?dsa|cpufeatures|block-buffer|aws-lc|@noble/|@stablelib/|@scure/',
+  // Short names count only as a whole part of the name.
+  '(?<![a-z])(?:aes\\w*|(?:3|triple)?des\\d?|(?:js|spark-)?(?:sha|md)\\d*|rc[2-6]|rsa|jsrsa\\w*|dsa|dh|ecc?|[pk]\\d{3}|gcm|cbc|ctr|ecb|ccm|eax|siv|blowfish|twofish|serpent|camellia|cast5|idea|sm[2-4]|sign|signature|signing|subtle|ring|orion|rand|getrandom|tls|ssl|jose|jw[ekst]|pgp|pki|forge|sjcl|webauthn|totp|hotp|srp)(?![a-z])',
+].join('|'), 'i')
+/** Reviewed: hash tables (also std::hash), non-cryptographic hashes and generators. */
+const notCrypto = ['foldhash', 'hash', 'hashbrown', 'hashlink', 'precomputed-hash', 'random', 'rustc-hash', 'siphasher']
+const isCrypto = name => !name.startsWith('.') && cryptoName.test(name) && !notCrypto.includes(name)
+const isCryptoCrate = name => isCrypto(name.replaceAll('_', '-'))
+const builtinCrypto = /^(?:node:)?(?:crypto|tls)$/
 const securityPath = /crypto|bridge|lock|vault|backup|store|secure|token|secret|signature/i
 const isTest = path => /\.test\.tsx?$|^e2e\/|(?:^|\/)test_\w+\.py$|\/tests?\.rs$/.test(path)
+
+const primitiveCall = /(?:^|\.)subtle\??\.\w+$/
+const algorithmProperty = /^(?:cipher|crv|digest|hash|namedCurve)$/
 
 /** Names and literals of a JavaScript or TypeScript file, without comments. */
 function readScript(path, text) {
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, path.endsWith('x') ? ts.ScriptKind.TSX : undefined)
   const tokens = []
   const imports = []
+  // Literals that select an algorithm, a key format or a key use.
+  const selected = []
+  // Any mention of a built-in crypto module outside an import declaration, whatever loads it.
+  const indirect = []
+  const cryptoBindings = new Set()
+  const collect = node => {
+    if (ts.isStringLiteralLike(node)) add(selected, node, node.text)
+    else if (!ts.isCallExpression(node) && !ts.isFunctionLike(node)) ts.forEachChild(node, collect)
+  }
   const add = (list, node, value) => list.push({ line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1, text: value })
   const visit = node => {
     if (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node) || ts.isJsxText(node)) add(tokens, node, node.text)
+    if (ts.isStringLiteralLike(node) && builtinCrypto.test(node.text) && !ts.isImportDeclaration(node.parent)) add(indirect, node, node.text)
+    if (ts.isImportDeclaration(node) && isCrypto(node.moduleSpecifier.text)) {
+      const { name, namedBindings } = node.importClause ?? {}
+      for (const binding of [name, namedBindings?.name, ...namedBindings?.elements?.map(element => element.name) ?? []]) if (binding) cryptoBindings.add(binding.text)
+    }
+    if (ts.isCallExpression(node)) {
+      const [callee, root] = /^([\w$]+)[\w$?.]*$/.exec(node.expression.getText()) ?? []
+      if (cryptoBindings.has(root) || primitiveCall.test(callee ?? '')) node.arguments.forEach(collect)
+    }
+    if (ts.isPropertyAssignment(node) && algorithmProperty.test(node.name.text) && ts.isStringLiteralLike(node.initializer)) add(selected, node, node.initializer.text)
     const specifier = (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) ? node.moduleSpecifier
       : ts.isImportTypeNode(node) ? node.argument.literal
-        : ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || node.expression.getText() === 'require') ? node.arguments[0]
+        : ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || /(?:^|\.)require$/.test(node.expression.getText())) ? node.arguments[0]
+          : ts.isExternalModuleReference(node) ? node.expression
           : ts.isNewExpression(node) && node.expression.getText() === 'URL' ? node.arguments?.[0] : undefined
     if (specifier && ts.isStringLiteralLike(specifier)) add(imports, node, specifier.text)
     ts.forEachChild(node, visit)
   }
   visit(source)
-  return { tokens, imports }
+  return { tokens, imports, selected, indirect }
 }
 
 /** Lines of a Rust, Python or shell file, with whole-line and trailing comments removed. */
@@ -71,6 +114,16 @@ function readLines(path, text) {
   const comment = path.endsWith('.rs') ? /(?:^|\s)\/\/.*$/ : /(?:^|\s)#(?!\[).*$/
   return text.split('\n').map((line, index) => ({ line: index + 1, text: line.replace(comment, '') }))
 }
+
+/** The first segment of each path, and crates that are named without a path. */
+const rustCrates = line => [...line.matchAll(/(?<![\w:])(?:::)?([a-z]\w*)::|\b(?:use|extern\s+crate)\s+(?:::)?([a-z]\w*)/g)].map(([, first, second]) => first ?? second)
+
+/** Top-level names of every module that a Python line imports. */
+const pythonModules = line => [...line.matchAll(/(?:^|;)\s*(?:from\s+(\S+)|import\s+([^;]+))|(?:import_module|__import__)\(\s*['"]([^'"]+)/g)]
+  .flatMap(([, from, list, call]) => (from ?? list ?? call).split(',')).map(name => name.trim().split(/[.\s]/)[0])
+
+/** Must name SHA-2 where the command allows a choice: shasum and certutil default to SHA-1. */
+const checksumCommand = /\b(?:md5|md5sum|sha1sum)\b|\bshasum\b(?!\s+(?:-a|--algorithm)\s*(?:256|384|512)\b)|-Algorithm\s+(?!SHA(?:256|384|512)\b)|\s[/-][ft]d\s+(?!SHA(?:256|384|512)\b)|\bcertutil\b.*-hashfile\b(?!.*\bSHA(?:256|384|512)\b)/i
 
 function scanFile(path, text, problems) {
   const report = (line, message) => problems.push(`${path}:${line}: ${message}`)
@@ -82,26 +135,35 @@ function scanFile(path, text, problems) {
 
   if (/\.ya?ml$/.test(path) || path.endsWith('.sh')) {
     for (const { line, text: code } of readLines(path, text)) {
-      // shasum without -a computes SHA-1.
-      if (/\b(?:md5|md5sum|sha1sum)\b|\bshasum\b(?!\s+(?:-a\s*(?:256|512)|--algorithm\s+(?:256|512)))/.test(code)) report(line, 'forbidden checksum command (MD5 or SHA-1)')
-      if (/\bopenssl\s+(?:enc|genrsa|rsa\w*|ecparam|dgst|genpkey|pkeyutl)\b/.test(code)) primitive(line, 'openssl')
+      // signtool's /sha1 option is a certificate thumbprint, not a digest choice.
+      const command = code.replace(/\/sha1\s+\$\S+/i, '')
+      if (checksumCommand.test(command)) report(line, 'forbidden checksum command (not SHA-2)')
+      else for (const [name, pattern] of forbidden) if (pattern.test(command)) report(line, `forbidden algorithm ${name}`)
+      if (/\bopenssl\s+(?!version\b)[a-z]/i.test(command)) primitive(line, 'openssl')
     }
     return usesPrimitives
   }
 
   const script = /\.[mc]?[jt]sx?$/.test(path)
-  const { tokens, imports } = script ? readScript(path, text) : { tokens: readLines(path, text), imports: [] }
+  const { tokens, imports, selected, indirect } = script ? readScript(path, text) : { tokens: readLines(path, text), imports: [], selected: [], indirect: [] }
+  const allowed = isTest(path) ? undefined : allowedNames[path]
+  const allow = (line, name) => { if (allowed && !allowed.includes(name)) report(line, `${name} is not in the allow list of this file`) }
   for (const { line, text: token } of tokens) {
     for (const [name, pattern] of forbidden) if (pattern.test(token)) report(line, `forbidden algorithm ${name}`)
     if (script && ['subtle', 'getRandomValues', 'webcrypto'].includes(token)) primitive(line, token)
-    if (path.endsWith('.rs') && cryptoPath.test(token)) primitive(line, token.trim())
-    if (path.endsWith('.py') && /^\s*(?:import|from)\s+(?:hashlib|hmac|secrets|ssl|cryptography|Crypto|nacl)\b/.test(token)) primitive(line, token.trim())
+    if (path.endsWith('.rs')) for (const crate of rustCrates(token)) if (isCryptoCrate(crate)) { primitive(line, token.trim()); allow(line, crate) }
+    if (path.endsWith('.py')) for (const name of pythonModules(token)) if (name === 'secrets' || isCrypto(name)) primitive(line, token.trim())
+  }
+  for (const { line, text: name } of selected) allow(line, name)
+  for (const { line, text: name } of indirect) {
+    primitive(line, name)
+    if (allowed) report(line, `${name} needs a static import here`)
   }
   for (const { line, text: specifier } of imports) {
-    if (cryptoModule.test(specifier)) primitive(line, specifier)
+    if (builtinCrypto.test(specifier) || isCrypto(specifier)) { primitive(line, specifier); allow(line, specifier) }
     if (!specifier.startsWith('.') || path.startsWith('src/crypto/') || isTest(path)) continue
     const target = posix.join(posix.dirname(path), specifier).replace(/\.[mc]?[jt]sx?$/, '').replace(/\/$/, '')
-    if (/^src\/crypto(?:\/|$)/.test(target) && !publicModules.includes(target)) report(line, `imports ${target}; only src/crypto/index and src/crypto/bridge-auth are public`)
+    if (/^src\/crypto(?:\/|$)/.test(target) && !publicModules.includes(target) && !allowed?.includes(target)) report(line, `imports ${target}; only src/crypto/index and src/crypto/bridge-auth are public`)
   }
   const security = usesPrimitives || securityPath.test(path) || imports.some(entry => /(?:^|\/)crypto(?:\/|$)/.test(entry.text))
   if (security && !isTest(path)) {
@@ -114,13 +176,15 @@ function scanFile(path, text, problems) {
 /** Crypto-related packages as "lock file: name@version". */
 export function lockedCrypto(path, text) {
   const names = path.endsWith('.yaml')
-    ? [...text.slice(text.indexOf('\npackages:'), text.indexOf('\nsnapshots:')).matchAll(/^ {2}'?((?:@[^@/]+\/)?[^@\s']+)@([^\s():']+)'?:$/gm)].filter(([, name]) => cryptoModule.test(name) || name.startsWith('@noble/'))
-    : [...text.matchAll(/^name = "([^"]+)"\nversion = "([^"]+)"/gm)].filter(([, name]) => cryptoCrate.test(name))
+    ? [...text.slice(text.indexOf('\npackages:'), text.indexOf('\nsnapshots:')).matchAll(/^ {2}'?((?:@[^@/]+\/)?[^@\s']+)@([^\s()']+)'?:$/gm)].filter(([, name]) => isCrypto(name))
+    : [...text.matchAll(/^name = "([^"]+)"\nversion = "([^"]+)"/gm)].filter(([, name]) => isCryptoCrate(name))
   return names.map(([, name, version]) => `${path}: ${name}@${version}`)
 }
 
-/** Reads the suites from the cryptoPolicy literal, so this file needs no TypeScript loader. */
-export function readPolicy(text) {
+/** Reads the values that the inventory repeats, so this file needs no TypeScript loader. */
+export const readPolicy = text => ({ ...readLiteral(text, 'cryptoPolicy'), passphrasePolicy: readLiteral(text, 'passphrasePolicy') })
+
+function readLiteral(text, constant) {
   const evaluate = node => {
     if (ts.isObjectLiteralExpression(node)) return Object.fromEntries(node.properties.map(property => [property.name.getText(), evaluate(property.initializer)]))
     if (ts.isArrayLiteralExpression(node)) return node.elements.map(evaluate)
@@ -129,14 +193,14 @@ export function readPolicy(text) {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) return evaluate(node.left) * evaluate(node.right)
     throw new Error(`policy.ts must contain plain literals, found: ${node.getText()}`)
   }
-  let policy
+  let value
   const visit = node => {
-    if (ts.isVariableDeclaration(node) && node.name.getText() === 'cryptoPolicy') policy = evaluate(node.initializer)
+    if (ts.isVariableDeclaration(node) && node.name.getText() === constant) value = evaluate(node.initializer)
     ts.forEachChild(node, visit)
   }
   visit(ts.createSourceFile('policy.ts', text, ts.ScriptTarget.Latest, true))
-  if (!policy) throw new Error('cryptoPolicy was not found in src/crypto/policy.ts')
-  return policy
+  if (!value) throw new Error(`${constant} was not found in src/crypto/policy.ts`)
+  return value
 }
 
 const difference = (left, right) => left.filter(value => !right.includes(value))
@@ -164,7 +228,7 @@ export function checkInventory(files, inventory) {
   for (const entry of difference(recorded, locked)) problems.push(`inventory lists a dependency that is not locked: ${entry}`)
 
   const policy = readPolicy(files['src/crypto/policy.ts'])
-  for (const key of ['version', 'defaultSuite', 'suites']) {
+  for (const key of new Set([...Object.keys(policy), ...Object.keys(tacitweave.policy)])) {
     if (!isDeepStrictEqual(policy[key], tacitweave.policy[key])) problems.push(`src/crypto/policy.ts and the inventory disagree on ${key}`)
   }
   return problems

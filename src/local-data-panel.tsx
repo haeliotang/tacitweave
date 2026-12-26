@@ -5,6 +5,7 @@ import { completeSnapshot, datasetToSnapshot, localDatasetFromSnapshot, maxImpor
 import { exportLocalTimeline } from './local-timeline'
 import { useLanguage } from './i18n'
 import { decryptBackup, encryptBackup, isEncryptedBackup } from './secure-backup'
+import { openRawPart, rawStateParts, type RawPart } from './raw-state'
 import { datasetToLsm0Sessions } from './lsm0-dataset'
 import { ErrorLine, useAsk } from './dialogs'
 import { exportFile } from './export-file'
@@ -62,9 +63,33 @@ export function LocalDataPanel({ snapshot, onImport, onClear, onRetractSignal, o
     if (result) await save('tacitweave-lsm0-sessions.json', JSON.stringify(result.value!.records, null, 2), `${t('已导出 LSM-0 会话')} ${result.value!.records.length} · ${t('警告')} ${result.value!.warnings.length}`)
   }
 
+  const readRawState = async (parts: RawPart[]): Promise<LocalSnapshot | null> => {
+    if (!parts.length) throw new StoreError('no_records')
+    const label = ({ place, form }: RawPart) => `${place === 'unsaved' ? t('锁定时没能写入的修改（最新）') : place === 'main' ? t('当前存储') : t('浏览器里的旧副本')} · ${form === 'plain' ? t('未加密') : t('已加密')}`
+    const choice = parts.length === 1 ? { value: parts[0] } : await ask({
+      title: t('这个文件里有几份数据'),
+      fields: [{ name: 'part', label: t('打开哪一份'), options: parts.map((part, index) => ({ value: String(index), label: label(part) })) }],
+      confirm: t('打开'),
+      run: async values => parts[Number(values.part)],
+    })
+    const part = choice?.value
+    if (!part) return null
+    if (part.form === 'plain') return openRawPart(part, '')
+    const result = await ask({
+      title: t('打开导出的原始数据'),
+      body: <p>{label(part)}</p>,
+      fields: [{ name: 'secret', label: part.form === 'legacy' ? t('原来的 PIN') : t('导出时的口令或恢复密钥'), password: true }],
+      confirm: t('打开'),
+      busy: t('正在解密…'),
+      run: values => openRawPart(part, values.secret),
+    })
+    return result?.value ?? null
+  }
   const readFile = async (file: File): Promise<LocalSnapshot | null> => {
     if (file.size > maxImportBytes) throw new StoreError('too_large')
     const parsed = parseImportJson(await file.text())
+    const parts = await rawStateParts(parsed)
+    if (parts) return readRawState(parts)
     if (!isEncryptedBackup(parsed)) return datasetToSnapshot(parsed)
     const result = await ask({
       title: t('打开加密备份'),
@@ -83,7 +108,7 @@ export function LocalDataPanel({ snapshot, onImport, onClear, onRetractSignal, o
     let next: LocalSnapshot | null
     try { next = await readFile(file) } catch (cause) {
       if (cause instanceof StoreError) setError(cause)
-      else setStatus(t('导入失败：需要 tacitweave 导出的 local-dataset-v1/v2 或加密备份 JSON。现有数据没有改动。'))
+      else setStatus(t('导入失败：需要 tacitweave 导出的 local-dataset-v1/v2、加密备份或原始数据 JSON。现有数据没有改动。'))
       return
     }
     if (!next) return
@@ -126,7 +151,7 @@ export function LocalDataPanel({ snapshot, onImport, onClear, onRetractSignal, o
     {snapshot.captures.length > 0 && <div className="capture-list">
       <h3>{t('记录出处')}</h3>
       {snapshot.captures.slice(0, 5).map(capture => <div className="signal-session-row" key={capture.captureId}>
-        <span>{new Date(capture.createdAt).toLocaleString()} · {capture.rendererKind} · {capture.sha256.slice(0, 12)}…</span>
+        <span>{new Date(capture.createdAt).toLocaleString()} · {capture.rendererKind} · {t('记录的指纹（未核对）')} {capture.sha256.slice(0, 12)}…</span>
         <button type="button" className="quiet small" onClick={() => onRetractCapture(capture.captureId)}>{t('撤回')}</button>
       </div>)}
     </div>}

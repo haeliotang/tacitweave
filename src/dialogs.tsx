@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { exportFile } from './export-file'
 import { useLanguage } from './i18n'
 import { describeError } from './store-messages'
 
@@ -55,7 +56,19 @@ export function ErrorLine({ error }: { error: unknown }) {
   return <p className="error-inline" role="alert">{t(text)}{detail && <> <code>{detail}</code></>}</p>
 }
 
-export interface AskField { name: string; label: string; password?: boolean; autoComplete?: string }
+/** Exports a file and shows where it went, or why it did not. */
+export function useExport() {
+  const { t } = useLanguage()
+  const [result, setResult] = useState<{ path: string | null; note: string } | { error: unknown } | null>(null)
+  const save = async (name: string, contents: string | Promise<string>, note = '') => {
+    setResult(null)
+    try { setResult({ path: await exportFile(name, await contents), note }) } catch (error) { setResult({ error }) }
+  }
+  return { save, result: result && ('error' in result ? <ErrorLine error={result.error} /> : <p className="note" role="status">{result.path ? `${t('已导出到')} ${result.path}` : t('已开始下载。')} {result.note}</p>) }
+}
+
+/** With `options` the field is a choice, and the first one is preselected. */
+export interface AskField { name: string; label: string; password?: boolean; autoComplete?: string; options?: Array<{ value: string; label: string }> }
 
 export interface AskOptions<T> {
   title: string
@@ -72,10 +85,11 @@ export interface AskOptions<T> {
 function AskDialog<T>({ options, onDone }: { options: AskOptions<T>; onDone: (result: { value: T | undefined } | null) => void }) {
   const { t } = useLanguage()
   const id = useId()
-  const [values, setValues] = useState<Record<string, string>>({})
+  const fields = options.fields ?? []
+  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields.map(field => [field.name, field.options?.[0].value ?? ''])))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
-  const fields = options.fields ?? []
+  const change = (name: string) => (event: { target: { value: string } }) => setValues(current => ({ ...current, [name]: event.target.value }))
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
     setBusy(true)
@@ -87,7 +101,9 @@ function AskDialog<T>({ options, onDone }: { options: AskOptions<T>; onDone: (re
       {options.body && <div className="dialog-body">{options.body}</div>}
       {fields.map(field => <div key={field.name} className="dialog-field">
         <label htmlFor={`${id}-${field.name}`}>{field.label}</label>
-        <input id={`${id}-${field.name}`} type={field.password ? 'password' : 'text'} autoComplete={field.autoComplete ?? 'off'} value={values[field.name] ?? ''} readOnly={busy} onChange={event => setValues(current => ({ ...current, [field.name]: event.target.value }))} />
+        {field.options
+          ? <select id={`${id}-${field.name}`} value={values[field.name]} disabled={busy} onChange={change(field.name)}>{field.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
+          : <input id={`${id}-${field.name}`} type={field.password ? 'password' : 'text'} autoComplete={field.autoComplete ?? 'off'} value={values[field.name]} readOnly={busy} onChange={change(field.name)} />}
       </div>)}
       <ErrorLine error={error} />
       <div className="dialog-actions">

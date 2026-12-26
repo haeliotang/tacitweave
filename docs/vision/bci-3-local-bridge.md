@@ -94,10 +94,10 @@ pnpm bci:bridge --origin hardware --device-pseudonym <pseudonym> --adapter-versi
 
 - 仅监听 `127.0.0.1`；`Host` 或 `Origin` 不符的请求在升级前返回 403
 - 双向验证，每一帧带序号和 MAC；**不加密**，中继或能抓取回环流量的进程仍可读到数据
-- 同一时间只服务一个已验证的客户端；未验证的连接最多 4 个、保留 5 秒；接收过慢的客户端会被断开
+- 同一时间只服务一个已验证的客户端；未验证的连接最多 4 个，5 秒内没有完成验证就关闭，对方不回应时再过 1 秒强制断开；接收过慢的客户端会被断开
 - 本机进程仍可占用端口或连接名额，使采集无法开始；这会表现为连接失败，不会产生伪造数据
 - 应用侧限制单帧 256 KB、每包 1000 个样本、单次 50 万个样本或 12 小时
 - 不保存原始神经数据；应用只把摘要写入本地 SQLite
 - 没有真实 OpenBCI/BrainFlow/LSL 硬件验收；此 bridge 是设备 daemon 的协议接缝
 
-客户端 `WebSocketSignalSource` 会在断线后按指数退避重连，保留同一时间轴起点；验证失败则不重连。停止后可显式撤回本次信号摘要。真实 LSL/OpenBCI/BrainFlow 适配仍由本机 daemon 负责，仓库中的 `scripts/lsl_bridge.example.py` 是参考，不等于硬件验收。下一步是把 daemon 适配器与真实设备记录补齐；在此之前，不要声称 BCI-3 已完成。
+客户端 `WebSocketSignalSource` 会在断线后按指数退避重连（间隔最长 5 秒），保留同一时间轴起点；验证失败则不重连。从未连上过的桥接，重试 8 次后放弃；连上过之后会一直重试，直到停止或达到 12 小时上限。停止后可显式撤回本次信号摘要。真实 LSL/OpenBCI/BrainFlow 适配仍由本机 daemon 负责，仓库中的 `scripts/lsl_bridge.example.py` 是参考，不等于硬件验收。下一步是把 daemon 适配器与真实设备记录补齐；在此之前，不要声称 BCI-3 已完成。

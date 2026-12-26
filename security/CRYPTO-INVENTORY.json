@@ -361,7 +361,14 @@
             }
           }
         }
-      ]
+      ],
+      "maxPlaintextBytes": 33554432,
+      "passphrasePolicy": {
+        "unlockMinLength": 8,
+        "backupMinLength": 15,
+        "digitsOnlyMinLength": 12,
+        "maxLength": 256
+      }
     },
     "usages": [
       {
@@ -466,6 +473,25 @@
         "quantumRelevance": "Ed25519 alone is quantum-vulnerable. The format is fixed by Tauri; do not rely on it without the hybrid release signature."
       },
       {
+        "id": "crypto-benchmark",
+        "purpose": "Measure the shipped algorithms with synthetic data and throw-away keys",
+        "status": "tool-only",
+        "assets": [
+          "alg/aes-256-gcm",
+          "alg/argon2id",
+          "alg/hkdf-sha-256",
+          "alg/hmac-sha-256",
+          "alg/ed25519",
+          "alg/ml-dsa-65",
+          "alg/slh-dsa-sha2-128s",
+          "alg/csprng"
+        ],
+        "locations": [
+          "scripts/crypto-benchmark.ts"
+        ],
+        "quantumRelevance": "None: it protects nothing."
+      },
+      {
         "id": "evidence-and-capture-digests",
         "purpose": "Detect changed evidence files and captured media; not proof of origin",
         "status": "approved",
@@ -542,7 +568,8 @@
     ],
     "limitations": [
       "The check reads source text and lock files. It does not see cryptography inside dependencies, the WebView or the operating system.",
-      "Only packages whose names mark them as cryptographic are matched."
+      "Packages are matched by name. A package with a neutral name is not noticed, and names built or loaded indirectly at run time are not seen.",
+      "An algorithm name that reaches a primitive through a variable is compared only with the forbidden algorithms, not with the allow list."
     ]
   }
 }

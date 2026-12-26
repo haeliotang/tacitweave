@@ -208,7 +208,9 @@ export class WebSocketSignalSource implements SignalSource {
   }
 
   private scheduleReconnect() {
-    if (this.reconnectAttempts >= 8) {
+    // Gives up only on a bridge that has never been verified. Once capture has
+    // started, an outage of any length ends by itself or by the duration limit.
+    if (this.origin === null && this.reconnectAttempts >= 8) {
       this.fail('bridge_reconnect_exhausted')
       return
     }

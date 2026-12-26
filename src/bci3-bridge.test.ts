@@ -202,6 +202,26 @@ describe('BCI-3 local bridge', () => {
     expect(events.at(-1)).toBe('connected')
   }, 10_000)
 
+  it('frees every place held by silent peers within seconds, so a waiting client gets in', async () => {
+    const own = await startBridge([], { TACITWEAVE_BRIDGE_TOKEN: token })
+    // The most connections the server takes: four upgraded peers that never answer a close, the rest never send anything.
+    const upgrade = `GET /bci HTTP/1.1\r\nHost: 127.0.0.1:${own.port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${Buffer.alloc(16).toString('base64')}\r\n\r\n`
+    let upgraded = 0
+    for (let index = 0; index < 32; index += 1) {
+      const peer = tcpConnect({ port: own.port, host: '127.0.0.1', allowHalfOpen: true })
+      cleanups.push(() => peer.destroy())
+      peer.on('error', () => {})
+      peer.once('data', chunk => { if (String(chunk).startsWith('HTTP/1.1 101')) upgraded += 1 })
+      if (index < 4) peer.write(upgrade)
+    }
+    await waitFor(() => upgraded === 4)
+    const { events } = client(own.url)
+    await waitFor(() => events.includes('connected') || events.at(-1)!.startsWith('error'), 40_000)
+    expect(events.at(-1)).toBe('connected')
+    // Five seconds for the handshake, one for the close; the client's fifth or sixth attempt.
+    expect(events.filter(event => event === 'connecting' || event === 'reconnecting').length).toBeLessThan(16)
+  }, 60_000)
+
   it('disconnects a client that stops reading instead of queueing without limit', async () => {
     const own = await startBridge([], { TACITWEAVE_BRIDGE_TOKEN: token })
     const nonce = createBridgeNonce()

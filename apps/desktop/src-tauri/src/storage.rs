@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The only writer of persistent state. Each transition is one IMMEDIATE
 //! transaction guarded by a generation number. See security/CRYPTO-ARCHITECTURE.md.
-use crate::files::{self, Locations};
+use crate::{
+    files::{self, Locations},
+    legacy,
+};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -61,6 +64,36 @@ pub struct LoadedState {
     pub legacy_encrypted: Option<String>,
     /// Rows that `snapshot` and `legacyEncrypted` do not represent.
     pub unreadable_keys: Vec<String>,
+    /// The same rows as stored, so that an export of the raw data is complete.
+    pub unreadable_rows: Vec<UnreadableRow>,
+    /// Old locations with records that were not imported. They are never deleted
+    /// automatically.
+    pub unimported: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UnreadableRow {
+    pub key: String,
+    pub value: String,
+    /// `text`, or `hex` for bytes that are not text.
+    pub encoding: &'static str,
+}
+
+impl UnreadableRow {
+    fn new(key: &str, bytes: &[u8]) -> Self {
+        let (value, encoding) = match str::from_utf8(bytes) {
+            Ok(text) => (text.to_string(), "text"),
+            Err(_) => (
+                bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+                "hex",
+            ),
+        };
+        Self {
+            key: key.to_string(),
+            value,
+            encoding,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -132,6 +165,15 @@ fn empty_collection(is_array: bool) -> Value {
     }
 }
 
+/// True for a known collection without entries. v0.1.5 always wrote all of them.
+pub fn is_empty_collection(key: &str, text: &str) -> bool {
+    COLLECTIONS.iter().any(|(row_key, _, is_array)| {
+        *row_key == key
+            && serde_json::from_str::<Value>(text)
+                .is_ok_and(|value| value == empty_collection(*is_array))
+    })
+}
+
 fn snapshot_rows(snapshot: &Value) -> Result<Vec<(&'static str, String)>, String> {
     let mut rows = Vec::new();
     let mut size = 0;
@@ -200,25 +242,47 @@ fn create_schema(connection: &mut Connection) -> Result<(), String> {
     transaction.commit().map_err(db_error)
 }
 
-fn open(locations: &Locations) -> Result<Connection, String> {
+struct Opened {
+    connection: Connection,
+    /// Paths of old copies that were not imported, as found when opening.
+    unimported: Vec<String>,
+}
+
+fn open(locations: &Locations) -> Result<Opened, String> {
     files::prepare_directory(locations)?;
     let _lock = files::startup_lock(locations)?;
-    files::import_legacy_database(locations)?;
+    let databases = legacy::read_all(locations);
+    let may_import = !files::is_legacy_import_disabled(locations);
+    if may_import && !files::is_present(&locations.database()) {
+        // Before an empty database exists that would look like a new start.
+        legacy::source(&databases)?;
+    }
     files::create_database_file(&locations.database())?;
     let mut connection = Connection::open(locations.database()).map_err(db_error)?;
     configure(&connection)?;
     create_schema(&mut connection)?;
+    if may_import {
+        legacy::import(&mut connection, &databases)?;
+    }
+    legacy::verify(&connection, &databases)?;
+    let unimported = legacy::unverified(&connection, locations, &databases)?
+        .iter()
+        .map(|path| files::describe(path))
+        .collect();
     finish_cleanup(&connection, locations);
-    Ok(connection)
+    Ok(Opened {
+        connection,
+        unimported,
+    })
 }
 
-fn immediate(connection: &mut Connection) -> Result<Transaction<'_>, String> {
+pub fn immediate(connection: &mut Connection) -> Result<Transaction<'_>, String> {
     connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)
 }
 
-fn read_vault(connection: &Connection) -> Result<(i64, Option<String>), String> {
+pub fn read_vault(connection: &Connection) -> Result<(i64, Option<String>), String> {
     connection
         .query_row(
             "SELECT generation, envelope FROM vault_state WHERE id = 1",
@@ -236,20 +300,26 @@ fn load(connection: &mut Connection) -> Result<LoadedState, String> {
     let mut has_plaintext = false;
     let mut has_legacy = false;
     let mut legacy_encrypted = None;
-    let mut unreadable_keys = Vec::new();
+    let mut unreadable_rows = Vec::new();
     {
         let mut statement = transaction
             .prepare("SELECT CAST(key AS TEXT), value FROM local_state ORDER BY key")
             .map_err(db_error)?;
         let mut rows = statement.query([]).map_err(db_error)?;
         while let Some(row) = rows.next().map_err(db_error)? {
-            let key: String = row.get(0).map_err(db_error)?;
-            let text = row.get_ref(1).map_err(db_error)?.as_str().ok();
+            let bytes = |index| -> Result<&[u8], String> {
+                let value = row.get_ref(index).map_err(db_error)?;
+                Ok(value.as_bytes_or_null().ok().flatten().unwrap_or_default())
+            };
+            let key = String::from_utf8_lossy(bytes(0)?);
+            let value = row.get_ref(1).map_err(db_error)?;
+            let bytes = bytes(1)?;
+            let text = value.as_str().ok();
             if key == "encrypted" {
                 has_legacy = true;
                 legacy_encrypted = text.map(str::to_string);
                 if text.is_none() {
-                    unreadable_keys.push(key);
+                    unreadable_rows.push(UnreadableRow::new(&key, bytes));
                 }
                 continue;
             }
@@ -265,7 +335,7 @@ fn load(connection: &mut Connection) -> Result<LoadedState, String> {
                 Some((name, value)) => {
                     snapshot.insert(name.into(), value);
                 }
-                None => unreadable_keys.push(key),
+                None => unreadable_rows.push(UnreadableRow::new(&key, bytes)),
             }
         }
     }
@@ -289,7 +359,9 @@ fn load(connection: &mut Connection) -> Result<LoadedState, String> {
         snapshot: has_plaintext.then_some(Value::Object(snapshot)),
         envelope,
         legacy_encrypted,
-        unreadable_keys,
+        unreadable_keys: unreadable_rows.iter().map(|row| row.key.clone()).collect(),
+        unreadable_rows,
+        unimported: Vec::new(),
     })
 }
 
@@ -412,7 +484,7 @@ fn commit_vault(
         return Err("revision_rollback".into());
     }
     if stored.envelope.is_none() || stored.has_plaintext || stored.has_legacy {
-        set_pending_cleanup(&transaction, "vacuum")?;
+        set_meta(&transaction, PENDING_CLEANUP, "vacuum")?;
     }
     transaction
         .execute("DELETE FROM local_state", [])
@@ -423,12 +495,12 @@ fn commit_vault(
     Ok(generation)
 }
 
-fn set_pending_cleanup(connection: &Connection, step: &str) -> Result<(), String> {
+pub fn set_meta(connection: &Connection, key: &str, value: &str) -> Result<(), String> {
     connection
         .execute(
             "INSERT INTO local_meta (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
-            (PENDING_CLEANUP, step),
+            (key, value),
         )
         .map(drop)
         .map_err(db_error)
@@ -456,7 +528,7 @@ fn finish_cleanup(connection: &Connection, locations: &Locations) -> Vec<String>
         let vacuumed = connection
             .execute_batch("VACUUM")
             .map_err(db_error)
-            .and_then(|()| set_pending_cleanup(connection, "files"));
+            .and_then(|()| set_meta(connection, PENDING_CLEANUP, "files"));
         if let Err(error) = vacuumed {
             eprintln!("could not compact the database: {error}");
             leftovers.push(locations.database().to_string_lossy().into_owned());
@@ -465,14 +537,35 @@ fn finish_cleanup(connection: &Connection, locations: &Locations) -> Vec<String>
     if let Err(error) = files::disable_legacy_import(locations) {
         eprintln!("could not disable the legacy import: {error}");
     }
-    leftovers.extend(files::remove_old_copies(locations));
+    match legacy::unverified(connection, locations, &legacy::read_all(locations)) {
+        Ok(kept) => leftovers.extend(files::remove_old_copies(locations, &kept)),
+        Err(error) => {
+            eprintln!("could not check the old copies: {error}");
+            leftovers.extend(
+                locations
+                    .legacy_data
+                    .iter()
+                    .filter(|path| files::is_present(path))
+                    .map(|path| files::describe(path)),
+            );
+        }
+    }
     if leftovers.is_empty()
-        && let Err(error) =
-            connection.execute("DELETE FROM local_meta WHERE key = ?1", [PENDING_CLEANUP])
+        && let Err(error) = forget_cleanup(connection)
     {
         eprintln!("could not finish the clean-up: {error}");
     }
     leftovers
+}
+
+fn forget_cleanup(connection: &Connection) -> Result<(), String> {
+    connection
+        .execute(
+            "DELETE FROM local_meta WHERE key IN (?1, ?2)",
+            [PENDING_CLEANUP, legacy::VERIFIED],
+        )
+        .map(drop)
+        .map_err(db_error)
 }
 
 fn clear_rows(connection: &mut Connection) -> Result<i64, String> {
@@ -481,9 +574,7 @@ fn clear_rows(connection: &mut Connection) -> Result<i64, String> {
     transaction
         .execute("DELETE FROM local_state", [])
         .map_err(db_error)?;
-    transaction
-        .execute("DELETE FROM local_meta WHERE key = ?1", [PENDING_CLEANUP])
-        .map_err(db_error)?;
+    forget_cleanup(&transaction)?;
     store_vault(&transaction, generation + 1, None)?;
     transaction.commit().map_err(db_error)?;
     Ok(generation + 1)
@@ -493,24 +584,24 @@ pub struct Store {
     pub locations: Locations,
     /// None until the database could be opened. Each command tries again, so a
     /// failure at start-up reaches the user as an error, not as an empty app.
-    connection: Mutex<Option<Connection>>,
+    opened: Mutex<Option<Opened>>,
 }
 
 impl Store {
     pub fn new(locations: Locations) -> Self {
         Self {
             locations,
-            connection: Mutex::new(None),
+            opened: Mutex::new(None),
         }
     }
 
-    fn guard(&self) -> Result<MutexGuard<'_, Option<Connection>>, String> {
-        self.connection
+    fn guard(&self) -> Result<MutexGuard<'_, Option<Opened>>, String> {
+        self.opened
             .lock()
             .map_err(|_| "database_error: poisoned lock".into())
     }
 
-    fn opened<'a>(&self, slot: &'a mut Option<Connection>) -> Result<&'a mut Connection, String> {
+    fn open<'a>(&self, slot: &'a mut Option<Opened>) -> Result<&'a mut Opened, String> {
         if slot.is_none() {
             *slot = Some(open(&self.locations)?);
         }
@@ -521,11 +612,16 @@ impl Store {
         &self,
         run: impl FnOnce(&mut Connection) -> Result<T, String>,
     ) -> Result<T, String> {
-        run(self.opened(&mut *self.guard()?)?)
+        run(&mut self.open(&mut *self.guard()?)?.connection)
     }
 
     pub fn load(&self) -> Result<LoadedState, String> {
-        self.with(load)
+        let mut slot = self.guard()?;
+        let opened = self.open(&mut slot)?;
+        Ok(LoadedState {
+            unimported: opened.unimported.clone(),
+            ..load(&mut opened.connection)?
+        })
     }
 
     pub fn commit_plain(
@@ -575,11 +671,13 @@ impl Store {
         }
         let database = self.locations.database().to_string_lossy().into_owned();
         let mut leftovers = Vec::new();
-        let cleared = self.opened(&mut slot).and_then(clear_rows);
+        let cleared = self
+            .open(&mut slot)
+            .and_then(|opened| clear_rows(&mut opened.connection));
         let generation = match cleared {
             Ok(generation) => {
-                if let Some(connection) = slot.as_ref()
-                    && let Err(error) = connection.execute_batch("VACUUM")
+                if let Some(opened) = slot.as_ref()
+                    && let Err(error) = opened.connection.execute_batch("VACUUM")
                 {
                     eprintln!("could not compact the database: {error}");
                     leftovers.push(database);
@@ -589,18 +687,18 @@ impl Store {
             Err(error) if error == BUSY => {
                 leftovers.push(database);
                 slot.as_ref()
-                    .and_then(|connection| read_vault(connection).ok())
+                    .and_then(|opened| read_vault(&opened.connection).ok())
                     .map_or(0, |(generation, _)| generation)
             }
             Err(error) => {
                 eprintln!("replacing an unusable database: {error}");
                 let previous = slot
                     .take()
-                    .and_then(|connection| read_vault(&connection).ok())
+                    .and_then(|opened| read_vault(&opened.connection).ok())
                     .map_or(0, |(generation, _)| generation);
                 leftovers.extend(files::remove_database(&self.locations));
                 if leftovers.is_empty() {
-                    let connection = self.opened(&mut slot)?;
+                    let connection = &mut self.open(&mut slot)?.connection;
                     let transaction = immediate(connection)?;
                     store_vault(&transaction, previous + 1, None)?;
                     transaction.commit().map_err(db_error)?;
@@ -608,7 +706,16 @@ impl Store {
                 previous + 1
             }
         };
-        leftovers.extend(files::remove_old_copies(&self.locations));
+        let old_copies = files::remove_old_copies(&self.locations, &[]);
+        if let Some(opened) = slot.as_mut() {
+            opened.unimported.clear();
+            if !old_copies.is_empty()
+                && let Err(error) = legacy::mark_cleared(&opened.connection, &self.locations)
+            {
+                eprintln!("could not record the deletion: {error}");
+            }
+        }
+        leftovers.extend(old_copies);
         Ok(Cleaned {
             generation,
             leftovers,

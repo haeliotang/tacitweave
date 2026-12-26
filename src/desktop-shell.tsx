@@ -291,7 +291,7 @@ function Workspace({ store, state, host, db, autoLockMs, onAutoLockChange, onCle
     setFieldLens('relations')
   }
 
-  const hasNotice = state.save.kind === 'failed' || state.rejected !== null || state.leftovers.length > 0 || state.snapshot.quarantine.length > 0
+  const hasNotice = state.save.kind === 'failed' || state.rejected !== null || state.leftovers.length > 0 || state.unimported.length > 0 || state.snapshot.quarantine.length > 0
   const navView = view === 'motif' || view === 'space' ? 'field' : view === 'research' ? 'settings' : view
 
   const topTabs = view === 'field'
@@ -405,7 +405,7 @@ function Workspace({ store, state, host, db, autoLockMs, onAutoLockChange, onCle
                 </div>
                 <Suspense fallback={null}><UpdatePanel hostVersion={host?.app_version ?? null} /></Suspense>
                 <Suspense fallback={null}><AppLockSettings store={store} enabled={state.mode === 'vault'} autoLockMs={autoLockMs} onAutoLockChange={onAutoLockChange} /></Suspense>
-                <Suspense fallback={null}><LocalDataPanel snapshot={state.snapshot} onImport={async next => { if (!store.update(() => completeSnapshot(next))) throw new Error('import_rejected'); await store.save() }} onClear={onClear} onRetractSignal={retractSignalSession} onRetractCapture={retractCapture} onRetractSymbolic={retractSymbolicSession} /></Suspense>
+                <Suspense fallback={null}><LocalDataPanel snapshot={state.snapshot} onImport={next => store.replace(completeSnapshot(next))} onClear={onClear} onRetractSignal={retractSignalSession} onRetractCapture={retractCapture} onRetractSymbolic={retractSymbolicSession} /></Suspense>
               </>}
             </>}
         </div>

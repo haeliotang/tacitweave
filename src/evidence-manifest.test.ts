@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -85,7 +85,21 @@ describe('evidence manifest', () => {
     expect(run('--expect-manifest-sha256', digest(text)).stdout).toMatch(/has the expected SHA-256/)
     expect(run('--expect-manifest-sha256', digest('other')).status).toBe(1)
     expect(run('--expect-manifest-sha256').status).toBe(2)
-  }, 30_000)
+    // A misspelled or empty pin must not turn the check off.
+    expect(run(`--expect-manifest-sha256=${digest(text)}`).status).toBe(0)
+    expect(run(`--expect-manifest-sha256=${digest('other')}`).status).toBe(1)
+    for (const wrong of [['--expected-manifest-sha256', digest(text)], [`--expect-manifest-sha=${digest(text)}`], ['--expect-manifest-sha256='], [digest(text)]]) {
+      const result = run(...wrong)
+      expect(result.status, wrong[0]).toBe(2)
+      expect(result.stdout).toBe('')
+    }
+  }, 60_000)
+
+  it.each(['case', 'qol'])('the %s bundle document pins the manifest hash that it records', async name => {
+    const guide = await readFile(`docs/research/${name}-evidence-bundle.md`, 'utf8')
+    const recorded = /^manifest\.json\s+(?:SHA-256 )?([0-9a-f]{64})$/m.exec(guide)![1]
+    expect(guide).toContain(`--expect-manifest-sha256 ${recorded}`)
+  })
 
   it('requires explicit limitations and reject path traversal', async () => {
     const { manifest } = await fixture()

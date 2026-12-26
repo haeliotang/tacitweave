@@ -68,14 +68,17 @@ Release 若不存在会创建并使用 `docs/release-notes/<tag>.md` 作为说�
 ## 6. 发布后
 
 - 检查 Release 是 Latest 还是 Pre-release，与稳定性一致。
-- 从 `main` 运行 `Verify release signatures`，或在本机执行：
+- 从 `main` 运行 `Verify release signatures`（只能读取已发布的 Release），或在本机执行：
 
 ```sh
 sha256sum -c SHA256SUMS.txt          # 只能发现下载损坏
 gh attestation verify <file> --repo haeliotang/tacitweave \
   --signer-workflow haeliotang/tacitweave/.github/workflows/desktop-build.yml \
-  --source-ref refs/tags/v0.2.0      # 由本仓库的工作流构建
-node scripts/release-signature.mjs verify <directory> --version 0.2.0   # 由发布者批准
+  --source-ref refs/tags/v0.2.0      # Linux、Windows 文件：由本仓库的工作流构建
+gh attestation verify <file> --repo haeliotang/tacitweave \
+  --signer-workflow haeliotang/tacitweave/.github/workflows/macos-signed.yml \
+  --source-ref refs/tags/v0.2.0      # macOS 文件（名称含 macos）
+node scripts/release-signature.mjs verify <directory> --version 0.2.0 --commit <40 位提交>   # 由发布者批准
 ```
 
 - 最后一条返回 3 表示“未签名”。未签名的发布不得写成“已验证”。

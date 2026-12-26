@@ -83,12 +83,23 @@ function unreadableSpaces(values: unknown[]): Set<unknown> {
 
 const isQuarantine = (value: unknown): value is QuarantinedEntry[] => Array.isArray(value) && value.every(entry => isRecord(entry) && typeof entry.collection === 'string' && 'value' in entry)
 
+/** A lone half of a split character. JSON.stringify writes only these as \ud… escapes. */
+const splitCharacter = /\\(?:ud[89a-f][0-9a-f]{2}|.)/g
+const isWellFormedJson = (text: string) => !text.includes('\\ud') || !text.match(splitCharacter)!.some(escape => escape.length > 2)
+
+/** The desktop host refuses half a character, so every reader replaces it with U+FFFD. */
+function wellFormed(value: unknown): unknown {
+  const text = JSON.stringify(value) ?? 'null'
+  return isWellFormedJson(text) ? value : JSON.parse(text.replace(splitCharacter, escape => escape.length > 2 ? '\\ufffd' : escape))
+}
+
 /**
  * Reads a stored snapshot. Entries that fail validation are set aside in
  * `quarantine`; only a value that is not a snapshot at all, or that a newer
  * version wrote, is refused.
  */
-export function readSnapshot(value: unknown): { snapshot: FullSnapshot; quarantined: number } {
+export function readSnapshot(input: unknown): { snapshot: FullSnapshot; quarantined: number } {
+  const value = wellFormed(input)
   if (!isRecord(value)) throw new SnapshotError('corrupt', 'snapshot')
   const schema = value.schemaVersion
   if (schema !== undefined) {
@@ -134,7 +145,9 @@ export function unreadableChange(previous: FullSnapshot, next: FullSnapshot): st
   for (const name of collections) {
     if (previous[name] === next[name]) continue
     // Through JSON, because values such as NaN only become invalid there.
-    const written = JSON.parse(JSON.stringify(next[name])) as unknown
+    const text = JSON.stringify(next[name])
+    if (!isWellFormedJson(text)) return name
+    const written = JSON.parse(text) as unknown
     if (readSnapshot({ motifs: [], relationships: [], [name]: written }).quarantined) return name
   }
   return null
@@ -168,12 +181,32 @@ export function snapshotContains(whole: FullSnapshot, part: FullSnapshot): boole
     && covers(Object.entries(whole.extras), Object.entries(part.extras))
 }
 
+const entryId = (entry: unknown) => { const { id, captureId } = entry as { id?: string; captureId?: string }; return id ?? captureId! }
+
+/** Ids of the list entries that `next` has and `previous` has not. */
+export function addedIds(previous: FullSnapshot, next: FullSnapshot): string[] {
+  return listCollections.flatMap(name => {
+    const known = new Set((previous[name] as unknown[]).map(entryId))
+    return (next[name] as unknown[]).map(entryId).filter(id => !known.has(id))
+  })
+}
+
+/** `into` with those entries of `from` that `ids` names and that it does not have yet. */
+export function mergeAdded(into: FullSnapshot, from: FullSnapshot, ids: readonly string[]): FullSnapshot {
+  const wanted = new Set(ids)
+  return { ...into, ...Object.fromEntries(listCollections.map(name => {
+    const known = new Set((into[name] as unknown[]).map(entryId))
+    return [name, [...(from[name] as unknown[]).filter(entry => wanted.has(entryId(entry)) && !known.has(entryId(entry))), ...into[name]]]
+  })) }
+}
+
 export function localDatasetFromSnapshot(snapshot: LocalSnapshot, now = new Date().toISOString()): LocalDataset {
   const { extras, quarantine, ...known } = completeSnapshot(snapshot)
   return { ...extras, version: 'local-dataset-v2', exportedAt: now, ...known, ...(quarantine.length ? { quarantine } : {}) }
 }
 
-export const maxImportBytes = 48 * 1024 * 1024
+/** The same limit as MAX_EXPORT_BYTES of the desktop host: what was exported can be imported. */
+export const maxImportBytes = 128 * 1024 * 1024
 const maxImportDepth = 64
 
 /** JSON.parse with a nesting limit, checked before parsing. */

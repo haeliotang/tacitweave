@@ -1,14 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Read-only check of a release. It uses the trust file of the branch it is started
-# from, so start it from main to apply the latest key revocations.
+# Read-only check of a published release. Its token cannot read drafts, so the check
+# before publication is the local one in docs/release-signing.md. It uses the trust
+# file of the branch it is started from: start it from main to apply revocations.
 name: Verify release signatures
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to check, for example v0.2.0
+        description: Tag of a published release, for example v0.2.0
         required: true
 
 permissions:
@@ -27,6 +28,13 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - name: Resolve the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$TAG" --jq .sha)
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
       - name: Download the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -39,17 +47,15 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/release"
           for file in *; do
-            case "$file" in RELEASE-MANIFEST.json | RELEASE-SIGNATURES.json) continue ;; esac
-            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG"
+            case "$file" in RELEASE-MANIFEST.json | RELEASE-SIGNATURES.json) continue ;; *macos*) workflow=macos-signed.yml ;; *) workflow=desktop-build.yml ;; esac
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/$workflow" --source-ref "refs/tags/$TAG" --source-digest "$COMMIT"
           done
       - name: Check release signatures
         env:
-          GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$TAG" --jq .sha)
           code=0
-          node scripts/release-signature.mjs verify "$RUNNER_TEMP/release" --version "${TAG#v}" --commit "$commit" > "$RUNNER_TEMP/result" 2>&1 || code=$?
+          node scripts/release-signature.mjs verify "$RUNNER_TEMP/release" --version "${TAG#v}" --commit "$COMMIT" > "$RUNNER_TEMP/result" 2>&1 || code=$?
           tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/result"
           if [ "$code" = 3 ]; then echo "::error title=Unsigned release::$TAG is UNSIGNED. No trusted signature was checked."; fi
           exit "$code"

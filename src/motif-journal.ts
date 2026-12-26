@@ -31,9 +31,9 @@ export interface MotifEntry {
   continuity?: ContinuityRef
 }
 
-function normalizeName(name: string) {
-  // Cutting at a UTF-16 unit can split a character, and the host rejects half of one.
-  return name.trim().slice(0, 60).replace(/[\uD800-\uDBFF]$/, '')
+/** Cutting at a UTF-16 unit can split a character, and the host rejects half of one. */
+export function trimText(value: string, max: number) {
+  return value.trim().slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
 }
 
 function isMotifSymbolic(value: unknown): value is MotifSymbolic {
@@ -78,7 +78,7 @@ export function createMotif(input: { name?: string; capture: SomaticCapture; sig
     version: 'motif-v1',
     id: crypto.randomUUID(),
     createdAt: input.now ?? new Date().toISOString(),
-    name: normalizeName(input.name ?? ''),
+    name: trimText(input.name ?? '', 60),
     capture: input.capture,
     ...(input.signals ? { signals: input.signals } : {}),
     ...(input.symbolic ? { symbolic: { format: input.symbolic.format, motifs: [...input.symbolic.motifs], figure: input.symbolic.figure } } : {}),

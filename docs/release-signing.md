@@ -57,14 +57,18 @@ node scripts/release-signature.mjs status
 
 ```sh
 gh release download v0.2.0 --dir release
-# 先对每个文件运行 gh attestation verify，再签名
+# 先按 release-process.md 第 6 节对每个文件运行 gh attestation verify，再签名
 node scripts/release-signature.mjs manifest release --version 0.2.0 --commit <40 位提交>
 printf %s "$PASS" | node scripts/release-signature.mjs sign release --keys /Volumes/OFFLINE-KEYS --epoch 1 --passphrase-stdin
 node scripts/release-signature.mjs verify release --version 0.2.0 --commit <40 位提交>
 gh release upload v0.2.0 release/RELEASE-MANIFEST.json release/RELEASE-SIGNATURES.json
+# 重新下载草稿并验证；返回 0 才能发布
+gh release download v0.2.0 --dir uploaded
+node scripts/release-signature.mjs verify uploaded --version 0.2.0 --commit <40 位提交>
+gh release edit v0.2.0 --draft=false   # 先更新说明中的签名状态
 ```
 
-然后从 `main` 运行 `Verify release signatures`，通过后更新说明中的签名状态并发布草稿。签名后不能再增加文件，否则验证失败。
+发布前的检查就是上面的本机命令。工作流的只读 token 读不到草稿，所以 `Verify release signatures` 只能在发布后从 `main` 运行，用来复查，不是发布前的关卡；如果失败，应撤回 Release。签名后不能再增加文件，否则验证失败。
 
 ### 轮换与泄露
 

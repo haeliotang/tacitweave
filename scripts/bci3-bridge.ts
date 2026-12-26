@@ -10,6 +10,8 @@ import { bridgeProtocol, createBridgeNonce, createBridgeToken, deriveBridgeSessi
 
 const tokenVariable = 'TACITWEAVE_BRIDGE_TOKEN'
 const handshakeTimeoutMs = 5000
+/** How long a peer may take to answer a close before the connection is cut. */
+const closeTimeoutMs = 1000
 const maxConnections = 8
 const maxUnauthenticated = 4
 const maxBacklogChars = 4 * 1024 * 1024
@@ -79,13 +81,15 @@ function allowedOrigin(origin: string | undefined) {
 /** A rebound DNS name still sends its own name as Host. */
 const allowedHost = (request: IncomingMessage) => request.headers.host === `127.0.0.1:${port}` || request.headers.host === `localhost:${port}`
 
-const server = createServer({ headersTimeout: handshakeTimeoutMs, requestTimeout: handshakeTimeoutMs }, (request, response) => {
+const server = createServer({ headersTimeout: handshakeTimeoutMs, requestTimeout: handshakeTimeoutMs, connectionsCheckingInterval: 1000 }, (request, response) => {
   const status = !allowedHost(request) ? 403 : request.url === '/health' ? 200 : 404
   response.writeHead(status, { 'content-type': 'application/json' })
   response.end(JSON.stringify({ ok: status === 200 }))
 })
 server.maxConnections = 32
-const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 })
+// A variable, because the type declarations do not know closeTimeout yet.
+const socketOptions = { noServer: true, maxPayload: 4096, closeTimeout: closeTimeoutMs }
+const wss = new WebSocketServer(socketOptions)
 const unauthenticated = new Set<WebSocket>()
 
 interface Client { socket: WebSocket; frameKey: Uint8Array; seq: number; queuedChars: number; tail: Promise<void> }

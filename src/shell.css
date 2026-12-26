@@ -337,7 +337,7 @@ body, .desktop-shell { background: #f3f3f0; color: #252825 }
 .legend-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: #b9bcb9 }
 .legend-dot.relation { border-radius: 2px; transform: rotate(45deg); background: transparent; border: 1px solid #b78a79 }
 .field-lens-note { margin-left: auto; color: #989a9d }
-.field-empty { flex: 1; min-height: 380px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; border: 1px dashed #dcdddf; border-radius: 12px; color: #85878b; font-size: 12px }
+.field-empty { flex: 1; min-height: 380px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; border: 1px dashed #dcdddf; border-radius: 12px; color: #66686c; font-size: 12px }
 .field-empty p { margin: 0 }
 .timeline-rail { flex: 0 0 64px; display: flex; align-items: center; gap: 12px; padding: 0 28px; border-top: 1px solid #e3e3e5; background: #f7f7f7; min-width: 0 }
 .timeline-label, .timeline-now { flex: 0 0 auto; color: #8f9195; font-size: 10px; letter-spacing: .3px }
@@ -495,7 +495,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .app-dialog p { margin: 0 0 10px }
 .app-dialog .note { color: #5f6165; font-size: 12px }
 .app-dialog label { margin: 10px 0 4px; color: #4f5155; font-size: 12px }
-.app-dialog input:not([type='checkbox']) { width: 100%; box-sizing: border-box; padding: 9px 11px; border: 1px solid #b9bbc0; border-radius: 7px; background: #fff; color: #2c2e31; font: inherit }
+.app-dialog input:not([type='checkbox']), .app-dialog select { width: 100%; box-sizing: border-box; padding: 9px 11px; border: 1px solid #b9bbc0; border-radius: 7px; background: #fff; color: #2c2e31; font: inherit }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px }
 .dialog-check { display: flex; align-items: center; gap: 8px }
 .danger-button { padding: 9px 16px; border: 0; border-radius: 8px; background: #9b3f35; color: #fff }
@@ -511,7 +511,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 [data-theme='dark'] .store-loading { background: #17181a; color: #b8babc }
 [data-theme='dark'] .app-dialog { border-color: #3a3c41; background: #1d1e21; color: #e6e6e3 }
 [data-theme='dark'] .app-dialog .note, [data-theme='dark'] .app-dialog label { color: #b8babc }
-[data-theme='dark'] .app-dialog input:not([type='checkbox']) { border-color: #55575c; background: #17181a; color: #e6e6e3 }
+[data-theme='dark'] .app-dialog input:not([type='checkbox']), [data-theme='dark'] .app-dialog select { border-color: #55575c; background: #17181a; color: #e6e6e3 }
 [data-theme='dark'] .recovery-key { border-color: #55575c }
 [data-theme='dark'] .import-preview th, [data-theme='dark'] .import-preview td { border-color: #34363b }
 [data-theme='dark'] .storage-notice { border-color: #3a3c41; background: #1d1e21; color: #d6d7d4 }

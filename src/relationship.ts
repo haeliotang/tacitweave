@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { trimText } from './motif-journal'
 import { breaths, regions, sensations, type BreathState, type SomaticRegion, type SomaticSensation } from './somatic'
 
 export interface RelationshipContinuityRef {
@@ -51,11 +52,6 @@ export function isRelationshipContinuityRef(value: unknown): value is Relationsh
     && (ref.note === undefined || (typeof ref.note === 'string' && ref.note.length <= 200))
 }
 
-function trim(value: string, max: number) {
-  // Cutting at a UTF-16 unit can split a character, and the host rejects half of one.
-  return value.trim().slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
-}
-
 export function isRelationshipTrigger(value: unknown): value is RelationshipTrigger {
   if (!value || typeof value !== 'object') return false
   const entry = value as Partial<RelationshipTrigger>
@@ -91,9 +87,9 @@ export function createRelationshipTrigger(input: RelationshipInput): Relationshi
     version: 'relationship-trigger-v1',
     id: crypto.randomUUID(),
     createdAt: input.now ?? new Date().toISOString(),
-    role: trim(input.role ?? '', 40),
-    situation: trim(input.situation, 100),
-    cue: trim(input.cue, 100),
+    role: trimText(input.role ?? '', 40),
+    situation: trimText(input.situation, 100),
+    cue: trimText(input.cue, 100),
     region: input.region,
     sensation: input.sensation,
     intensity: input.intensity,

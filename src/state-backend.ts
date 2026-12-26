@@ -12,7 +12,13 @@ export interface StoredState {
   legacyEncrypted: string | null
   /** Rows the host could not read; while there are any, nothing may be written. */
   unreadableKeys: string[]
+  /** The same rows exactly as stored, so that a raw export is complete. */
+  unreadableRows: UnreadableRow[]
+  /** Old locations with records that were not imported; they are never deleted automatically. */
+  unimported: string[]
 }
+
+export interface UnreadableRow { key: string; value: string; encoding: 'text' | 'hex' }
 
 export interface CommitResult { generation: number; leftovers: string[] }
 export interface CommitOptions { leaveVault?: boolean; resolveConflict?: boolean }
@@ -46,7 +52,7 @@ export const crossTabLock: Exclusive = async run => {
 export function webBackend(storage: StorageLike, exclusive: Exclusive = crossTabLock): StateBackend {
   const read = (): StoredState => {
     const raw = storage.getItem(webStateKey)
-    const state: StoredState = { generation: 0, mode: 'empty', snapshot: null, envelope: null, legacyEncrypted: null, unreadableKeys: [] }
+    const state: StoredState = { generation: 0, mode: 'empty', snapshot: null, envelope: null, legacyEncrypted: null, unreadableKeys: [], unreadableRows: [], unimported: [] }
     if (raw === null) return state
     let value: Record<string, unknown>
     try { value = JSON.parse(raw) as Record<string, unknown> } catch { throw new StoreError('corrupt', 'browser storage') }

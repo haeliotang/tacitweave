@@ -3,22 +3,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { parseArgs } from 'node:util'
 import { sha256File, verifyEvidenceManifest } from '../src/evidence-manifest'
 
-const args = process.argv.slice(2)
-const valueAfter = (flag: string) => { const index = args.indexOf(flag); return index >= 0 ? args[index + 1] : undefined }
-const manifestPath = valueAfter('--manifest')
-if (!manifestPath) {
-  console.error('usage: pnpm evidence:verify --manifest <manifest.json> --root <bundle-directory> [--expect-manifest-sha256 <hex>]')
+const string = { type: 'string' } as const
+function usage(message: string): never {
+  console.error(`evidence-verify: ${message}\nusage: pnpm evidence:verify --manifest <manifest.json> --root <bundle-directory> [--expect-manifest-sha256 <hex>]`)
   process.exit(2)
 }
-const root = resolve(valueAfter('--root') ?? '.')
-const pinned = args.includes('--expect-manifest-sha256')
-const expected = valueAfter('--expect-manifest-sha256')
-if (pinned && !/^[a-f0-9]{64}$/.test(expected ?? '')) {
-  console.error('evidence-verify: --expect-manifest-sha256 needs 64 lowercase hex characters')
-  process.exit(2)
+// Strict: a misspelled option must stop the check, not weaken it.
+function options() {
+  try { return parseArgs({ options: { manifest: string, root: string, 'expect-manifest-sha256': string } }).values } catch (error) { return usage((error as Error).message) }
 }
+const { manifest: manifestPath, root: rootPath = '.', 'expect-manifest-sha256': expected } = options()
+if (!manifestPath) usage('--manifest is required')
+const root = resolve(rootPath)
+const pinned = expected !== undefined
+if (pinned && !/^[a-f0-9]{64}$/.test(expected)) usage('--expect-manifest-sha256 needs 64 lowercase hex characters')
 try {
   const digest = await sha256File(resolve(manifestPath))
   if (pinned && digest !== expected) {

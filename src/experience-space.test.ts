@@ -1,12 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest'
-import { adjustObject, branchExperienceSpace, buildSpaceTrails, compareExperienceSpaces, connectObjects, createExperienceSpace, disconnectRelation, experienceSpaceCapacity, isExperienceSpace, isExperienceSpaceCollection, loadExperienceSpaces, moveObject, placeObject, removeObject, saveExperienceSpaces, setObjectVisibility, setViewpoint, undoLastAction } from './experience-space'
-
-function storage() {
-  const values = new Map<string, string>()
-  return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) }, removeItem: (key: string) => { values.delete(key) } }
-}
+import { adjustObject, branchExperienceSpace, buildSpaceTrails, compareExperienceSpaces, connectObjects, createExperienceSpace, disconnectRelation, experienceSpaceCapacity, isExperienceSpace, isExperienceSpaceCollection, moveObject, placeObject, removeObject, setObjectVisibility, setViewpoint, undoLastAction } from './experience-space'
 
 describe('experience space v2', () => {
   it('creates a blank space without asking for labels', () => {
@@ -41,13 +36,10 @@ describe('experience space v2', () => {
     expect(space.objects[0]).toMatchObject({ x: 0.5, y: 0.5 })
   })
 
-  it('persists validated spaces and rejects malformed records', () => {
-    const store = storage()
+  it('accepts spaces that went through JSON and rejects malformed records', () => {
     const space = createExperienceSpace('body', { x: 0.4, y: 0.3 })
-    saveExperienceSpaces(store, [space])
-    expect(loadExperienceSpaces(store)).toEqual([space])
-    store.setItem('tacitweave.experience-spaces.v2', JSON.stringify([{ version: 'experience-space-v2', objects: 'bad' }]))
-    expect(loadExperienceSpaces(store)).toEqual([])
+    expect(isExperienceSpaceCollection(JSON.parse(JSON.stringify([space])))).toBe(true)
+    expect(isExperienceSpaceCollection([{ version: 'experience-space-v2', objects: 'bad' }])).toBe(false)
   })
 
   it('branches without mutating the parent and compares explicit scene changes', () => {
@@ -112,10 +104,10 @@ describe('experience space v2', () => {
     expect(isExperienceSpace({ ...root, actions: [{ id: 'a', type: 'move', targetId: 'x', before: null, after: null, source: 'user_input' }] })).toBe(false)
   })
 
-  it('refuses to persist beyond the explicit capacity', () => {
+  it('refuses a collection beyond the explicit capacity', () => {
     const spaces = Array.from({ length: experienceSpaceCapacity + 1 }, () => createExperienceSpace('blank'))
-    const store = storage()
-    expect(() => saveExperienceSpaces(store, spaces)).toThrow('experience_space_capacity_exceeded')
+    expect(isExperienceSpaceCollection(spaces.slice(1))).toBe(true)
+    expect(isExperienceSpaceCollection(spaces)).toBe(false)
   })
 
   it('groups snapshots into trails', () => {

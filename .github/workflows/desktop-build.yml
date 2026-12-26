@@ -272,7 +272,9 @@ jobs:
               echo "**Release signature: UNSIGNED.** SHA256SUMS.txt detects a damaged download, not a replaced one. To check that a file was built by this repository's workflow:"
               echo
               echo '```sh'
-              echo "gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/desktop-build.yml --source-ref refs/tags/$TAG"
+              echo "gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/desktop-build.yml --source-ref refs/tags/$TAG --source-digest $GITHUB_SHA"
+              echo "# macOS files (names with 'macos'):"
+              echo "gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/macos-signed.yml --source-ref refs/tags/$TAG --source-digest $GITHUB_SHA"
               echo '```'
             } >> "$NOTES"
             # With an active release key the release stays a draft until it is signed offline.

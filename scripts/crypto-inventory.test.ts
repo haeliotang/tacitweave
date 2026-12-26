@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { cryptoPolicy } from '../src/crypto/policy'
+import { cryptoPolicy, passphrasePolicy } from '../src/crypto/policy'
 // @ts-expect-error plain JavaScript without type declarations
 import { checkInventory, primitiveFiles, readPolicy } from './crypto-inventory.mjs'
 
@@ -30,8 +30,8 @@ it('accepts a tree that agrees with its inventory', () => {
 })
 
 it('reads the same policy that the application uses', () => {
-  expect(readPolicy(policyText)).toEqual(cryptoPolicy)
-  expect(realInventory.tacitweave.policy).toEqual({ version: cryptoPolicy.version, defaultSuite: cryptoPolicy.defaultSuite, suites: cryptoPolicy.suites })
+  expect(readPolicy(policyText)).toEqual({ ...cryptoPolicy, passphrasePolicy })
+  expect(realInventory.tacitweave.policy).toEqual({ ...cryptoPolicy, passphrasePolicy })
 })
 
 describe('primitives outside the allowed files', () => {
@@ -45,13 +45,33 @@ describe('primitives outside the allowed files', () => {
     ['scripts/x.mjs', "const c = require('crypto')"],
     ['src/x.ts', "export { sha256 } from '@noble/hashes/sha2.js'"],
     ['src/x.ts', "import jose from 'jose'"],
+    ['src/x.ts', "process.getBuiltinModule('node:crypto')"],
+    ['src/x.cts', "import c = require('node:crypto')"],
+    ['src/x.ts', "createRequire(import.meta.url)('node:crypto').createCipheriv('aes-256-cbc', k, iv)"],
+    ['scripts/x.cjs', "module.require('crypto')"],
+    ['src/x.ts', 'const name = `node:crypto`'],
+    ['src/x.ts', "import c = require('aes-js')"],
+    ['src/x.ts', "module.require('aes-js')"],
+    ...['aes-js', 'des.js', 'sha.js', 'hash.js', 'blakejs', 'browserify-aes', 'browserify-sign', 'eccrypto', '@aws-crypto/sha256-js', 'js-sha3', 'jssha', 'spark-md5', 'ripemd160', 'public-encrypt', 'randombytes', 'create-ecdh', '@scure/bip32', 'mlkem', 'node-forge'].map(name => ['src/x.ts', `import x from '${name}'`]),
     ['scripts/x.py', 'import hashlib'],
+    ['scripts/x.py', 'import os, hashlib as h'],
+    ['scripts/x.py', 'import os; import hmac'],
+    ['scripts/x.py', "h = importlib.import_module('hashlib')"],
+    ['apps/desktop/src-tauri/src/x.rs', 'use des::{Des, TdesEde3};'],
+    ['apps/desktop/src-tauri/src/x.rs', 'use {std::fs, blowfish::Blowfish};'],
+    ['apps/desktop/src-tauri/src/x.rs', 'let key = k256::SecretKey::random(&mut rng);'],
+    ['apps/desktop/src-tauri/src/x.rs', 'extern crate elliptic_curve;'],
+    ['.github/workflows/x.yml', '- run: openssl s_client -connect example.test:443'],
     ['scripts/x.py', 'from cryptography.hazmat import primitives'],
     ['apps/desktop/src-tauri/src/x.rs', 'use sha2::{Digest, Sha256};'],
     ['apps/desktop/src-tauri/src/x.rs', 'let tag = ring::hmac::sign(&key, data);'],
     ['scripts/x.sh', 'openssl enc -aes-256-cbc'],
   ])('%s: %s', (path, text) => {
     expect(withFile(path, text)).toContainEqual(expect.stringMatching(/calls a crypto primitive/))
+  })
+  it('does not report ordinary modules and paths', () => {
+    expect(withFile('src/x.ts', "import { describe } from 'vitest'\nimport design from '@schema/universal-design'\nimport { signal } from 'signals'")).toEqual([])
+    expect(withFile('rust/x.rs', 'use std::hash::Hash;\nuse std::{\n  hash::{DefaultHasher, Hasher},\n};\nuse std::collections::hash_map::Entry;\nlet x = serde_json::json!(1);')).toEqual([])
   })
   it('lets tests use them', () => {
     expect(withFile('src/x.test.ts', "import { createHash } from 'node:crypto'\ncreateHash('sha256')")).toEqual([])
@@ -78,11 +98,35 @@ it('accepts the two public crypto modules', () => {
   expect(withFile('src/x.ts', "import { openEnvelope } from './crypto/index'\nimport { sealFrame } from './crypto/bridge-auth'")).toEqual([])
 })
 
+describe('allowed names in the files that may call primitives', () => {
+  it.each([
+    ['src/crypto/provider.ts', "import { createHash } from 'node:crypto'", 'node:crypto'],
+    ['src/crypto/provider.ts', "import { p384 } from '@noble/curves/nist.js'", '@noble/curves/nist.js'],
+    ['src/crypto/provider.ts', "crypto.subtle.encrypt({ name: 'AES-CBC', iv }, key, data)", 'AES-CBC'],
+    ['src/crypto/provider.ts', "crypto.subtle.digest('SHA-384', data)", 'SHA-384'],
+    ...['des-cfb', 'rc2-cbc', 'bf-cbc', 'aes-256-cbc'].map(name => ['scripts/envelope-reference.mjs', `import { createCipheriv } from 'node:crypto'\ncreateCipheriv('${name}', key, iv)`, name]),
+    ...['md4', 'ripemd160'].map(name => ['src/evidence-manifest.ts', `import * as c from 'node:crypto'\nc.createHash('${name}')`, name]),
+    ['scripts/release-signature.mjs', "import { generateKeyPairSync } from 'node:crypto'\ngenerateKeyPairSync('ec', { namedCurve: 'secp384r1' })", 'secp384r1'],
+    ['scripts/release-signature.mjs', "const options = { cipher: 'aes-256-ctr' }", 'aes-256-ctr'],
+    ['rust/crates/tacitweave-ops/src/capture.rs', 'use blowfish::Blowfish;', 'blowfish'],
+  ])('%s: %s', (path, text, name) => {
+    expect(withFile(path, text)).toContainEqual(expect.stringContaining(`${name} is not in the allow list of this file`))
+  })
+  it('lets a file import internals of src/crypto only when they are listed for it', () => {
+    expect(withFile('scripts/crypto-benchmark.ts', "import { argon2id } from '../src/crypto/provider'\nargon2id('any text', salt, cost)")).toEqual([])
+    expect(withFile('scripts/crypto-benchmark.ts', "import { openLegacy } from '../src/crypto/legacy'")).toEqual([expect.stringMatching(/are public$/)])
+  })
+  it('accepts a static import only, so that calls can be traced to the module', () => {
+    expect(withFile('src/evidence-manifest.ts', "const c = process.getBuiltinModule('node:crypto')")).toContainEqual(expect.stringMatching(/needs a static import/))
+  })
+})
+
 describe('forbidden algorithms', () => {
   it.each([
     ['MD5', "createHash('md5')"], ['MD5', 'md5sum(data)'], ['SHA-1', "digest('SHA-1', data)"], ['SHA-1', "createHmac('sha1', key)"], ['SHA-1', 'hmacSha1(key)'],
     ['DES', "createCipheriv('des-ede3-cbc', key, iv)"], ['DES', 'new TripleDES(key)'], ['RC4', "createCipheriv('rc4', key, null)"], ['ECB', "createCipheriv('aes-256-ecb', key, null)"],
     ['RSA', "generateKeyPairSync('rsa', {})"], ['RSA', "importKey('spki', key, 'RSA-OAEP')"], ['RSA', "sign('RSASSA-PKCS1-v1_5', key)"],
+    ['DES', "createCipheriv('des-cfb', key, iv)"], ['ECDSA/ECDH', "generateKeyPairSync('ec', options)"], ['ECDSA/ECDH', "f({ namedCurve: 'secp384r1' })"], ['ECDSA/ECDH', "f({ namedCurve: 'P-521' })"], ['ECDSA/ECDH', "f('brainpoolP256r1')"],
     ['ECDSA/ECDH', "generateKey({ name: 'ECDSA' })"], ['ECDSA/ECDH', "deriveBits({ name: 'ECDH' })"], ['ECDSA/ECDH', "createECDH('secp256k1')"],
   ])('%s: %s', (name, text) => {
     // Tests are not exempt from this rule.
@@ -94,6 +138,23 @@ describe('forbidden algorithms', () => {
       expect(withFile('.github/workflows/x.yml', `- run: ${command}`)).toEqual([expect.stringMatching(/forbidden checksum command/)])
     }
     expect(withFile('scripts/x.sh', 'shasum -a 256 file\nsha256sum -c SHA256SUMS.txt')).toEqual([])
+  })
+  it.each([
+    'openssl sha1 file', 'openssl md5 file', 'Get-FileHash file -Algorithm SHA1', 'Get-FileHash file -Algorithm MD5', 'signtool sign /sha1 $thumbprint /fd SHA1 file', 'shasum -a 256 f; sha1 f', 'cat f | md5sum',
+  ])('rejects the command: %s', command => {
+    for (const path of ['.github/workflows/x.yml', 'scripts/x.sh']) expect(withFile(path, command)).toContainEqual(expect.stringMatching(/:1: forbidden (?:checksum command|algorithm (?:SHA-1|MD5))/))
+  })
+  it.each([
+    ['DES', 'rust/x.rs', 'use des::{Des, TdesEde3};'],
+    ['ECDSA/ECDH', 'rust/x.rs', 'use p384::SecretKey;'],
+  ])('%s: %s: %s', (name, path, text) => {
+    expect(withFile(path, text)).toContain(`${path}:1: forbidden algorithm ${name}`)
+  })
+  it.each(['signtool sign /fd RIPEMD160 f', 'signtool sign /td $digest f', 'Get-FileHash f -Algorithm $name', 'certutil -hashfile f', 'SHASUM f'])('needs a named SHA-2 hash: %s', command => {
+    expect(withFile('.github/workflows/x.yml', `- run: ${command}`)).toEqual([expect.stringMatching(/forbidden checksum command/)])
+  })
+  it('accepts SHA-2 commands and the signtool thumbprint option', () => {
+    expect(withFile('.github/workflows/x.yml', 'signtool sign /sha1 $thumbprint /fd SHA256 /td sha256 f\nGet-FileHash f -Algorithm SHA256\ncertutil -hashfile f SHA256\napt-get install libssl-dev\nopenssl version')).toEqual([])
   })
   it('does not confuse longer names', () => {
     expect(withFile('src/x.ts', "const a = ['SHA-512/256', 'sha-128', 'design', 'description', 'universal', 'recbox', 'des']")).toEqual([expect.stringMatching(/algorithm DES/)])
@@ -117,10 +178,19 @@ it('compares the lock files with the inventory in both directions', () => {
   ])
   expect(withFile('pnpm-lock.yaml', tree()['pnpm-lock.yaml'].replaceAll('2.5.1', '2.6.0'))).toHaveLength(2)
   expect(withFile('pnpm-lock.yaml', tree()['pnpm-lock.yaml'].replace('  react@19.3.0:', '  crypto-js@4.2.0:'))).toEqual(['crypto dependency is not in the inventory: pnpm-lock.yaml: crypto-js@4.2.0'])
+  for (const name of ['aes-js', 'des.js', 'sha.js', 'hash.js', 'blakejs', 'browserify-aes', 'eccrypto', "'@aws-crypto/sha256-js"]) {
+    expect(withFile('pnpm-lock.yaml', tree()['pnpm-lock.yaml'].replace('  react@19.3.0:', `  ${name}@1.0.0${name.startsWith("'") ? "'" : ''}:`)), name).toEqual([expect.stringMatching(/not in the inventory/)])
+  }
+  for (const name of ['des', 'cbc', 'blowfish', 'rc2', 'rc4', 'k256', 'p521', 'ecdsa', 'elliptic-curve', 'aws-lc-rs', 'boring-sys', 'ml-kem', 'rustls-webpki']) {
+    expect(withFile('rust/Cargo.lock', `${lock}\n[[package]]\nname = "${name}"\nversion = "1.0.0"\n`), name).toEqual([`crypto dependency is not in the inventory: rust/Cargo.lock: ${name}@1.0.0`])
+  }
+  // A dependency fetched from a URL has a colon in its version.
+  expect(withFile('pnpm-lock.yaml', tree()['pnpm-lock.yaml'].replace('  react@19.3.0:', '  aes-js@https://example.test/aes-js.tgz:'))).toHaveLength(1)
 })
 
 it('rejects a policy change that the inventory does not record', () => {
-  for (const [from, to] of [["status: 'approved',\n", "status: 'decrypt-only',\n"], ['passes: 3', 'passes: 2'], ['version: 1', 'version: 2'], ["hash: 'SHA-256',\n", "hash: 'SHA-512',\n"]]) {
+  for (const [from, to] of [["status: 'approved',\n", "status: 'decrypt-only',\n"], ['passes: 3', 'passes: 2'], ['version: 1', 'version: 2'], ["hash: 'SHA-256',\n", "hash: 'SHA-512',\n"],
+    ['maxPlaintextBytes: 32 ', 'maxPlaintextBytes: 64 '], ['unlockMinLength: 8', 'unlockMinLength: 1'], ['backupMinLength: 15', 'backupMinLength: 1'], ['digitsOnlyMinLength: 12', 'digitsOnlyMinLength: 1']]) {
     expect(policyText).toContain(from)
     expect(withFile('src/crypto/policy.ts', policyText.replace(from, to))).toContainEqual(expect.stringMatching(/policy\.ts and the inventory disagree/))
   }

@@ -37,10 +37,19 @@ SPDX-License-Identifier: CC-BY-4.0
 - macOS 12+ Apple Silicon：`Familiweave-v0.1.1-macos-arm64.zip`
 - Windows 10/11 x64：`Familiweave_0.1.1_x64-setup.exe`
 - Linux x86_64：`Familiweave_0.1.1_amd64.AppImage` / `.deb`
-- `SHA256SUMS.txt` 校验所有产物
+- `SHA256SUMS.txt` 覆盖所有产物；它只能发现下载损坏，不能说明文件由谁构建
 
 > v0.1.5 是仅 Linux/Windows 的 **未签名** AGPL-3.0-or-later tag 构建，本版本尚无 macOS 资产。v0.1.1 归档早于 storage v2、BCI 容错、关系拓扑与 LSM-0 工作。研究原型，不用于临床。
 
+发布工作流会为它发布的文件附上 GitHub 构建出处证明。它说明文件由本仓库的工作流构建，不说明发布者已批准：
+
+```sh
+gh attestation verify <file> --repo haeliotang/tacitweave \
+  --signer-workflow haeliotang/tacitweave/.github/workflows/desktop-build.yml \
+  --source-ref refs/tags/<tag>
+```
+
+macOS 文件把 `desktop-build.yml` 换成 `macos-signed.yml`。见[发布流程](docs/release-process.md)。
 
 Tacitweave 由 **Inceptless** 发起，是一个关于**前语言经验与可选本地 BCI 信号**的公开研究项目。
 
@@ -148,7 +157,8 @@ Tacitweave 的方向不是替代语言，而是补上语言之前的入口：**�
 ### 2.4 BCI 信号层
 
 - **BCI-1**：设备无关的 `SignalSource`、LSL 风格模拟器、本机事件时间轴。
-- **BCI-3**：仅本机 WebSocket 桥接，带 token 鉴权、来源标记
+- **BCI-3**：仅本机 WebSocket 桥接。应用与桥接用共享 token 相互验证，token 本身不发送；
+  每一帧都经过认证，但不加密。另有来源标记
   （`origin`、`devicePseudonym`、`adapterVersion`）、重连处理与重复/身份检查。
 - 没有真实植入体、没有神经解码、没有临床声明。
 - 参考开放生态：OpenBCI、BrainFlow、LSL、MNE 等；Neuralink 目前公开的相关仓库
@@ -161,10 +171,17 @@ Tacitweave 的方向不是替代语言，而是补上语言之前的入口：**�
 
 ### 2.5 本机加密、应用锁与可携带备份
 
-- 可选应用锁：PBKDF2 PIN 校验 + AES-GCM 加密本机快照。
-- 锁定后明文片段/关系/场域/信号 key 会被删除；只有 PIN 成功后才解密。
-- 加密备份使用独立口令和 AES-GCM；口令不保存、无法找回。
-- 这保护本机与导出数据，但不保护已被攻破的系统账号；忘记 PIN 只能删除本机数据。
+以下说明针对当前源码；v0.1.5 下载版仍使用旧的 4 位 PIN。
+
+- 可选应用锁，使用解锁口令：至少 8 个字符，纯数字至少 12 位。本机记录用 AES-256-GCM 加密，打开它的密钥由 Argon2id（64 MiB、3 轮）派生。
+- 开启时会显示一次恢复密钥。忘记口令时只能靠它打开数据；两者都丢失时无法恢复。
+- 桌面版在一个事务内用密文取代 SQLite 中的明文行，也不再把记录同步到 localStorage。v0.1.5 用 PIN 锁定的数据只读取一次，随后必须设置新口令。
+- 加密备份使用独立口令，至少 15 个字符，没有恢复密钥。
+- 如果有人复制了文件，保护强度取决于口令。应用会拒绝部分常见和重复的口令；通过检查不代表口令足够强。应用解锁期间，它不能防范恶意软件或已被攻破的系统账号。
+- 这是对称加密，不是后量子公钥加密，我们也不作此声明。后量子签名只用于[发布签名方案](docs/release-signing.md)，目前还没有生效的密钥。
+- [不用应用恢复数据或备份](docs/restore-without-app.md)：只需 Node.js 和一个脚本。
+
+详见[架构](security/CRYPTO-ARCHITECTURE.md)、[策略](security/CRYPTO-POLICY.md)与[威胁模型](security/THREAT-MODEL.md)。
 
 ## 3. 当前原型
 
@@ -176,13 +193,13 @@ Tacitweave 的方向不是替代语言，而是补上语言之前的入口：**�
 | v3 声音摘要 | 8 秒音量/停顿；显式同意；不保存原始音频；session 摘要写入 SQLite |
 | 场域 | 片段并置、关系节点、视角切换、时间轴、拖拽/缩放、用户连线、时间过滤、示例场域 |
 | BCI-1 | 信号源接口、模拟器、本机事件时间轴 |
-| BCI-3 | 本机 WebSocket 桥接：token 鉴权、来源标记、重连与身份检查；真实硬件未验收 |
+| BCI-3 | 本机 WebSocket 桥接：双向验证、来源标记、重连与身份检查；真实硬件未验收 |
 | 桌面外壳 | Tauri 2 + Rust；SQLite 持久化；app data 文件 API 边界（不是 OS 沙箱） |
 | 主题 | 明 / 暗主题切换 |
-| 应用锁 | 本机 PIN + AES-GCM 加密快照；可配置无操作自动锁定；5 次错误 PIN 锁定 30 秒；不是系统锁屏 |
+| 应用锁 | 解锁口令与恢复密钥；Argon2id + AES-256-GCM 信封；可配置无操作自动锁定，多次输错后需等待；不是系统锁屏 |
 | 跨平台 | v0.1.5 Linux AppImage/DEB 与 Windows NSIS，未签名；macOS 签名版待完成 |
 | 双语 | 中文 / English 界面切换 |
-| 数据 | 本机 SQLite 或浏览器 localStorage；明文/加密备份导出、导入、删除；记录出处与信号摘要。删除包含旧 key、local-files 与旧 app data 目录；SQLite 使用 secure_delete + VACUUM（不是整盘取证级擦除保证） |
+| 数据 | 桌面版用 SQLite（不再同步到 localStorage），Web 预览用 localStorage；明文/加密备份导出、导入、删除；记录出处与信号摘要。删除包含旧 key、local-files 与旧 app data 目录；SQLite 使用 secure_delete + VACUUM（不是整盘取证级擦除保证） |
 | 更新检查 | 点击后检查 GitHub Releases；不自动下载 |
 | 可访问性 | 明暗主题 WCAG A/AA（结构 + 对比度）E2E |
 | 关系拓扑 | 30/90 天纵向对比用户自述关系瞬间；不推断对方 |
@@ -205,13 +222,12 @@ Tacitweave 的方向不是替代语言，而是补上语言之前的入口：**�
 
 ### 3.1 工程状态
 
-截至 `main` 上的 v0.1.5：
+v0.1.5 之后的源码：
 
-- **262** 项 Vitest 单元/集成测试
-- **39** 项 Playwright 浏览器 E2E
-- **8** 项 Rust 桌面测试与 **10** 项 Rust ops 测试
+- Vitest 单元/集成测试、Playwright 浏览器 E2E、Rust 桌面与 ops 测试；运行方式见[第 8 节](#8-本地运行)
+- 密码学清单检查：核对源码与允许的算法
 - 明暗主题 WCAG A/AA（结构 + 对比度）
-- 主 JS 约 **346 KB**，重组件 lazy load
+- 主 JS 约 **315 kB**（gzip 后 99 kB），重组件 lazy load
 - v0.1.5 Release：**未签名**的 Linux AppImage/DEB 与 Windows NSIS；尚无 macOS 资产
 - CI：Symbolic space、Rust operational、Browser E2E 与 License checks
 
@@ -334,8 +350,9 @@ Tacitweave 从更早一步开始：
 ## 7. 隐私与边界
 
 - 默认本地：没有服务端、没有账号、没有同步
-- Tauri 下片段/关系瞬间写入 SQLite；Web 预览回退 localStorage
-- 应用锁会加密本机快照；加密备份使用独立口令
+- 桌面版只把记录写入 SQLite；Web 预览使用 localStorage
+- 未开启应用锁时，应用不加密本机记录
+- 应用锁会加密本机记录；加密备份使用独立口令
 - 声音只保存摘要，不保存可还原音频
 - 数据可整体导出、导入、删除
 - 强烈痛苦、自伤/他伤风险时，应停止体验并寻求现实支持
@@ -343,7 +360,7 @@ Tacitweave 从更早一步开始：
 
 ## 8. 本地运行
 
-环境：Node.js 22+、pnpm 10、Rust 工具链（桌面 crate 声明 Rust 1.90+）；macOS 上
+环境：Node.js 24.8+、pnpm 10、Rust 工具链（桌面 crate 声明 Rust 1.90+）；macOS 上
 Tauri 需要 Xcode Command Line Tools。
 
 ```sh
@@ -375,6 +392,8 @@ python3 scripts/qol_hrv_verify.py --in <QoL_Stress/data>/ecg.csv
 python3 scripts/wesad_adapter.py --root <WESAD> --out /tmp/wesad-canonical.jsonl
 reuse lint                  # REUSE/SPDX 合规
 pnpm license:js             # JS 依赖许可检查
+pnpm crypto:inventory       # 源码中的算法与清单一致
+node_modules/.bin/tsx scripts/crypto-benchmark.ts  # 本机密码学开销，输出 JSON
 pnpm bci:bridge --origin simulated  # 本机 BCI-3 bridge；真实适配器用 --origin hardware
 pnpm bci:replay --in sample.jsonl   # 回放样本并注入抖动/丢包
 pnpm check:symbolic-path
@@ -440,13 +459,15 @@ Linux AppImage/DEB。v0.1.5 资产**未签名**，且没有 macOS 资产；Devel
 - [`src/sil-harness.ts`](src/sil-harness.ts)：确定性 SIL 故障测试框架。
 - [`src/source-link.ts`](src/source-link.ts)：带构建 commit 的 AGPL 源码链接。
 - [`src/device-signal-source.ts`](src/device-signal-source.ts)：本机设备桥接。
-- [`src/local-store.ts`](src/local-store.ts)：SQLite / localStorage 快照。
+- [`src/local-store.ts`](src/local-store.ts)：SQLite 或 localStorage 之上的存储状态机。
 - [`src/desktop-shell.tsx`](src/desktop-shell.tsx)：三栏工作台。
 - [`src/i18n.tsx`](src/i18n.tsx)：中文/English。
 - [`apps/desktop/src-tauri/`](apps/desktop/src-tauri/)：Tauri 2 Rust 宿主。
 - [`docs/inner/`](docs/inner/)：形式、v0–v3、v0 捕获边界。
 - [`docs/vision/`](docs/vision/)：BCI 生态、BCI-1/2/3、LSM/关系拓扑路线。
-- [`scripts/bci3-bridge.ts`](scripts/bci3-bridge.ts)：本机 token 鉴权 WebSocket bridge。
+- [`scripts/bci3-bridge.ts`](scripts/bci3-bridge.ts)：双向验证的本机 WebSocket bridge。
+- [`src/crypto/`](src/crypto/)：信封、策略，以及唯一调用密码学原语的模块。
+- [`scripts/envelope-reference.mjs`](scripts/envelope-reference.mjs)：读取保险库与备份的独立实现。
 - [`docs/desktop-shell.md`](docs/desktop-shell.md)：桌面外壳、SQLite、签名边界。
 
 ## 10. 路线图

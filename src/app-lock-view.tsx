@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useId, useState } from 'react'
 import { watchIdle } from './app-lock'
-import { Dialog, ErrorLine, useAsk } from './dialogs'
-import { exportFile } from './export-file'
+import { Dialog, ErrorLine, useAsk, useExport } from './dialogs'
+import { getHostInfo } from './host'
 import { useLanguage } from './i18n'
 import type { LocalStore, ProblemReason, Source, StoreState, VaultSetup } from './local-store'
 import { StoreError } from './store-error'
@@ -21,8 +21,8 @@ const DerivingNote = () => {
   return <p className="note" role="status">{t('正在从口令派生密钥（Argon2id），可能需要几秒。')}</p>
 }
 
-/** New passphrase, then the recovery key. Nothing is written until the last step succeeds. */
-function VaultSetupSteps({ store, askCurrent, submitLabel, onDone, onCancel }: { store: LocalStore; askCurrent: boolean; submitLabel: string; onDone: () => void; onCancel: () => void }) {
+/** New passphrase, then the recovery key. Nothing is written until the last step succeeds. While `onBusy` is true this must stay mounted, or an error would not be seen. */
+function VaultSetupSteps({ store, askCurrent, submitLabel, onDone, onCancel, onBusy }: { store: LocalStore; askCurrent: boolean; submitLabel: string; onDone: () => void; onCancel: () => void; onBusy?: (busy: boolean) => void }) {
   const { t } = useLanguage()
   const [current, setCurrent] = useState('')
   const [passphrase, setPassphrase] = useState('')
@@ -36,8 +36,9 @@ function VaultSetupSteps({ store, askCurrent, submitLabel, onDone, onCancel }: {
 
   const run = async (work: () => Promise<void>) => {
     setBusy(true)
+    onBusy?.(true)
     setError(null)
-    try { await work() } catch (cause) { setError(cause) } finally { setBusy(false) }
+    try { await work() } catch (cause) { setError(cause) } finally { setBusy(false); onBusy?.(false) }
   }
   const prepare = (event: React.FormEvent) => {
     event.preventDefault()
@@ -94,14 +95,14 @@ function useRemaining(store: LocalStore, attempt: unknown) {
 function RawActions({ store, onClear }: { store: LocalStore; onClear: () => void }) {
   const { t } = useLanguage()
   const { ask, dialog } = useAsk()
-  const [status, setStatus] = useState('')
-  const [error, setError] = useState<unknown>(null)
+  const { save, result } = useExport()
+  const [unread, setUnread] = useState<string | null>(null)
   const exportRaw = async () => {
-    setError(null)
-    try {
-      const path = await exportFile('tacitweave-raw-state.json', await store.exportRaw())
-      setStatus(path ? `${t('已导出到')} ${path}` : t('已开始下载。'))
-    } catch (cause) { setError(cause) }
+    const raw = store.exportRaw()
+    await save('tacitweave-raw-state.json', raw)
+    const { main } = JSON.parse(await raw) as { main: { error?: string } }
+    // In the browser the raw text is in the file even then.
+    setUnread(main.error === undefined ? null : (await getHostInfo())?.database_path ?? null)
   }
   const clear = async () => {
     if (await ask({ title: t('删除本机全部数据？此操作不可撤销。'), body: <p>{t('没有口令和恢复密钥时，已删除的数据无法恢复。建议先导出原始数据。')}</p>, confirm: t('确认删除'), danger: true })) onClear()
@@ -109,8 +110,8 @@ function RawActions({ store, onClear }: { store: LocalStore; onClear: () => void
   return <>
     <button className="quiet-button wide" type="button" onClick={() => void exportRaw()}>{t('导出原始数据（不解密）')}</button>
     <button className="quiet-button wide" type="button" onClick={() => void clear()}>{t('删除全部本机数据')}</button>
-    {status && <p className="note" role="status">{status}</p>}
-    <ErrorLine error={error} />
+    {result}
+    {unread && <p className="error-inline" role="alert">{t('数据库无法读取，导出的文件里没有其中的记录。删除前请先退出应用并复制这个文件：')} <code>{unread}</code></p>}
     {dialog}
   </>
 }
@@ -150,7 +151,7 @@ export function LockScreen({ store, state, autoLockMs, onClear }: { store: Local
       {state.missed && <p className="error-inline" role="alert">{t('锁定后到达的一条记录没有保存。')}</p>}
       {step === 'new-passphrase'
         ? <>
-          <p className="muted">{legacy ? t('旧版 PIN 已通过。4 位 PIN 不能保护被复制的文件，请设置新口令。完成前旧数据保持不变。') : t('恢复密钥已通过。请设置新口令；完成前数据保持不变。')}</p>
+          <p className="muted">{legacy ? t('旧版 PIN 已通过。4 位 PIN 不能保护被复制的文件，请设置新口令。完成前旧数据保持不变。') : kind === 'recovery' ? t('恢复密钥已通过。请设置新口令；完成前数据保持不变。') : t('口令已通过，但现在的密钥只能读取，不能再写入。请设置新口令；完成前数据保持不变。')}</p>
           <VaultSetupSteps store={store} askCurrent={false} submitLabel={t('启用新口令并打开')} onDone={() => {}} onCancel={cancelSetup} />
         </>
         : <>
@@ -211,6 +212,7 @@ export function AppLockSettings({ store, enabled, autoLockMs, onAutoLockChange }
   const { t } = useLanguage()
   const { ask, dialog } = useAsk()
   const [setupOpen, setSetupOpen] = useState(false)
+  const [setupBusy, setSetupBusy] = useState(false)
   const [status, setStatus] = useState('')
   const disable = async () => {
     const done = await ask({
@@ -250,8 +252,8 @@ export function AppLockSettings({ store, enabled, autoLockMs, onAutoLockChange }
         <div className="actions"><button type="button" className="quiet" onClick={() => { setStatus(''); setSetupOpen(true) }}>{t('开启应用锁')}</button></div>
       </>}
     {status && <p className="note" role="status">{status}</p>}
-    {setupOpen && <Dialog title={enabled ? t('更换口令') : t('开启应用锁')} onCancel={() => setSetupOpen(false)}>
-      <VaultSetupSteps store={store} askCurrent={enabled} submitLabel={enabled ? t('更换口令') : t('开启并锁定')} onCancel={() => setSetupOpen(false)} onDone={() => { setSetupOpen(false); setStatus(t('口令已更换。')) }} />
+    {setupOpen && <Dialog title={enabled ? t('更换口令') : t('开启应用锁')} onCancel={setupBusy ? null : () => setSetupOpen(false)}>
+      <VaultSetupSteps store={store} onBusy={setSetupBusy} askCurrent={enabled} submitLabel={enabled ? t('更换口令') : t('开启并锁定')} onCancel={() => setSetupOpen(false)} onDone={() => { setSetupOpen(false); setStatus(t('口令已更换。')) }} />
     </Dialog>}
     {dialog}
   </section>

@@ -18,7 +18,8 @@ apps/desktop/
     tauri.conf.json
     src/lib.rs                # Tauri 命令
     src/storage.rs            # SQLite 状态切换
-    src/files.rs              # 文件权限、旧数据库导入、旧副本清理、导出
+    src/files.rs              # 文件权限、旧副本清理、导出
+    src/legacy.rs             # 旧数据库的导入与核对
     src/main.rs
     capabilities/default.json
     icons/
@@ -40,7 +41,7 @@ src/
 | --- | --- |
 | `host_info` | 平台、版本、app data 目录、数据库路径、文件 API 边界（不是 OS 沙箱） |
 | `db_status` | SQLite 是否就绪、表数量、schema 版本 |
-| `load_state` | 读取代际、模式、明文快照与密文信封 |
+| `load_state` | 读取代际、模式、明文快照、密文信封、不可读行的原文（`unreadableRows`）与未导入的旧位置（`unimported`） |
 | `commit_plain` | 写入明文快照；离开加密时在同一事务内删除密文 |
 | `commit_vault` | 写入密文信封，并在同一事务内删除全部明文行 |
 | `clear_state` | 删除数据库记录、`local-files` 与旧目录，返回仍未删除的路径 |
@@ -65,7 +66,7 @@ src/
 
 - **数据库**：app data 下的 `tacitweave.db`。明文在 `local_state`，信封与代际在 `vault_state`，其余在 `local_meta`。写入使用 `synchronous=FULL`、`secure_delete=ON`，在 macOS 上另用 `fullfsync`。
 - **权限**：在 Unix 上，数据目录为 0700，数据库、日志与导出文件为 0600，启动时修复旧权限。Windows 依赖 AppData 的用户 ACL，未单独验证。
-- **旧数据**：没有当前数据库时，从旧 bundle id 目录导入第一个有记录的数据库（复制、完整性检查、改名）。旧目录保留到启用加密或删除全部数据时，然后连同旧标识的 WebView 存储一起删除；不跟随符号链接。之后不再导入。只会导入一个旧数据库，其余旧目录中的内容不会合并。
+- **旧数据**：没有当前数据库时，从旧 bundle id 目录导入第一个有记录的数据库（复制、完整性检查、改名）。从未写入过的空数据库同样会导入。只导入一个，不合并其余的。启用加密时，只删除已逐条核对、全部记录都在当前数据库中的旧目录（连同旧标识的 WebView 存储）；其余的保留，并由 `unimported` 报告给界面。只有用户选择删除全部数据时才全部删除。不跟随符号链接。
 - **清理**：启用加密后的清理若被中断，会在下次启动或保存时继续；`leftovers` 列出仍存在的路径。
 - **导出**：只接受 ASCII 字母、数字、`-`、`_`、`.` 组成的 `.json` 或 `.txt` 文件名；重名时加数字后缀。macOS 可能会询问是否允许访问“下载”文件夹。
 - **限制**：SSD 残留、文件系统快照和系统备份中的旧明文无法由应用清除。

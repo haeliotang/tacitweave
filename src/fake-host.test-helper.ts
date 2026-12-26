@@ -21,6 +21,11 @@ const collections: Array<[row: string, field: string, list: boolean]> = [
 const emptyValue = (list: boolean): Json => list ? [] : { version: 'field-layout-v1', positions: {}, links: [] }
 const isObject = (value: unknown): value is Record<string, Json> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const isValid = (value: unknown, list: boolean) => list ? Array.isArray(value) : isObject(value) && value.version === 'field-layout-v1' && isObject(value.positions) && Array.isArray(value.links)
+const maxPlaintextBytes = 32 * 1024 * 1024
+const maxEnvelopeBytes = Math.ceil((maxPlaintextBytes + 16) / 3) * 4 + 64 * 1024
+const maxExportBytes = 128 * 1024 * 1024
+const isLongerThan = (text: string, limit: number) => text.length > limit || (text.length * 3 > limit && new TextEncoder().encode(text).length > limit)
+const isCounter = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 1
 /** serde_json maps are ordered by key. */
 const reorder = (value: Json): Json => Array.isArray(value) ? value.map(reorder) : isObject(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, reorder(value[key])])) : value
 
@@ -29,6 +34,8 @@ export class FakeHost {
   generation = 0
   envelope: string | null = null
   leftovers: string[] = []
+  /** Old locations with records that were not imported. */
+  unimported: string[] = []
   exports = new Map<string, string>()
   calls: string[] = []
   fault: HostFault | null = null
@@ -38,7 +45,10 @@ export class FakeHost {
 
   async invoke(command: string, args: Record<string, unknown> = {}): Promise<unknown> {
     this.calls.push(command)
-    const input = JSON.parse(JSON.stringify(args)) as Record<string, Json>
+    const text = JSON.stringify(args)
+    // serde_json refuses the escape that JSON.stringify writes for half a character.
+    if (text.match(/\\(?:ud[89a-f][0-9a-f]{2}|.)/g)?.some(escape => escape.length > 2)) throw `invalid args for command ${command}: unexpected end of hex escape`
+    const input = JSON.parse(text) as Record<string, Json>
     await Promise.resolve()
     const { fault } = this
     const hit = fault !== null && (fault.at -= 1) === 0
@@ -59,11 +69,13 @@ export class FakeHost {
       case 'clear_state':
         this.rows.clear()
         this.envelope = null
+        this.unimported = []
         this.generation += 1
         return { generation: this.generation, leftovers: this.leftovers }
       case 'write_export': {
         const name = String(args.name)
-        if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.(json|txt)$/.test(name)) throw 'invalid_export_name'
+        if (name.length > 120 || name.includes('..') || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.(json|txt)$/.test(name) || /^(con|prn|aux|nul|(com|lpt)\d)\./i.test(name)) throw 'invalid_export_name'
+        if (isLongerThan(String(args.contents), maxExportBytes)) throw 'payload_too_large'
         const [stem, extension] = [name.slice(0, name.lastIndexOf('.')), name.slice(name.lastIndexOf('.'))]
         let path = `/Downloads/${name}`
         for (let suffix = 1; this.exports.has(path); suffix += 1) path = `/Downloads/${stem}-${suffix}${extension}`
@@ -76,7 +88,7 @@ export class FakeHost {
 
   private load() {
     const snapshot: Record<string, Json> = {}
-    const unreadableKeys: string[] = []
+    const unreadableRows: Array<{ key: string; value: string; encoding: string }> = []
     let hasPlaintext = false
     for (const [key, text] of [...this.rows].sort()) {
       if (key === 'encrypted') continue
@@ -85,25 +97,29 @@ export class FakeHost {
       let value: Json | undefined
       try { value = JSON.parse(text) as Json } catch { /* unreadable */ }
       if (collection && isValid(value, collection[2])) snapshot[collection[1]] = value!
-      else unreadableKeys.push(key)
+      else unreadableRows.push({ key, value: text, encoding: 'text' })
     }
     for (const [, field, list] of collections) snapshot[field] ??= emptyValue(list)
     const legacy = this.rows.get('encrypted') ?? null
     const mode = this.envelope !== null ? (hasPlaintext || legacy !== null ? 'conflict' : 'vault') : legacy !== null ? 'legacy-encrypted' : hasPlaintext ? 'plain' : 'empty'
-    return { generation: this.generation, mode, snapshot: hasPlaintext ? snapshot : null, envelope: this.envelope, legacyEncrypted: legacy, unreadableKeys }
+    return { generation: this.generation, mode, snapshot: hasPlaintext ? snapshot : null, envelope: this.envelope, legacyEncrypted: legacy, unreadableKeys: unreadableRows.map(row => row.key), unreadableRows, unimported: this.unimported }
   }
 
   private check({ expectedGeneration, resolveConflict }: Record<string, Json>) {
     if (expectedGeneration !== this.generation) throw 'generation_conflict'
     if (this.envelope !== null && !this.head(this.envelope)) throw 'unsupported_envelope'
     const legacy = this.rows.get('encrypted')
-    if (legacy !== undefined && (JSON.parse(legacy) as { version?: string }).version !== 'encrypted-local-state-v1') throw 'unsupported_envelope'
+    if (legacy !== undefined && this.parse(legacy)?.version !== 'encrypted-local-state-v1') throw 'unsupported_envelope'
     if (this.envelope !== null && this.rows.size && !resolveConflict) throw 'state_conflict'
   }
 
+  private parse(text: string) {
+    try { return JSON.parse(text) as Record<string, unknown> | null } catch { return null }
+  }
+
   private head(text: string) {
-    const head = JSON.parse(text) as { format: string; version: number; vaultId: string; keyEpoch: number; revision: number }
-    return head.format === 'tacitweave-envelope' && head.version === 2 ? head : null
+    const head = this.parse(text) as { format: string; version: number; vaultId: string; keyEpoch: number; revision: number } | null
+    return head?.format === 'tacitweave-envelope' && head.version === 2 && typeof head.vaultId === 'string' && head.vaultId && isCounter(head.keyEpoch) && isCounter(head.revision) ? head : null
   }
 
   private commitPlain(args: Record<string, Json>) {
@@ -114,6 +130,7 @@ export class FakeHost {
       if (!isValid(value, list)) throw `invalid_${row}`
       return [row, JSON.stringify(reorder(value))] as const
     })
+    if (isLongerThan(rows.map(([, text]) => text).join(''), maxPlaintextBytes)) throw 'payload_too_large'
     this.check(args)
     if ((this.envelope !== null || this.rows.has('encrypted')) && !args.leaveVault) throw 'vault_present'
     this.rows.delete('encrypted')
@@ -125,6 +142,7 @@ export class FakeHost {
 
   private commitVault(args: Record<string, Json>) {
     if (typeof args.envelope !== 'string') throw 'invalid_envelope'
+    if (isLongerThan(args.envelope, maxEnvelopeBytes)) throw 'payload_too_large'
     const next = this.head(args.envelope)
     if (!next) throw 'invalid_envelope'
     this.check(args)

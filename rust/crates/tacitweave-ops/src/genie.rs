@@ -14,17 +14,28 @@ pub struct GenieStatus {
     pub base_url: Option<String>,
 }
 
+/// The API key goes to this address: https only, no embedded credentials.
+/// Same rule as `isSecureGenieUrl` in src/genie/config.ts.
+fn is_secure_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
+    scheme.eq_ignore_ascii_case("https")
+        && !authority.is_empty()
+        && !authority.starts_with(':')
+        && !authority.contains('@')
+        && !url.contains(|c: char| c.is_whitespace() || c.is_control())
+}
+
 pub fn status_from(env: &BTreeMap<String, String>) -> GenieStatus {
     let api_key = env.get("GENIE_API_KEY").map(String::as_str).unwrap_or("");
     let base_url = env.get("GENIE_BASE_URL").map(String::as_str).unwrap_or("");
     let model_id = env.get("GENIE_MODEL_ID").map(String::as_str).unwrap_or("");
-    if api_key.trim().is_empty()
-        || model_id.trim().is_empty()
-        || !(base_url.starts_with("http://") || base_url.starts_with("https://"))
-    {
+    if api_key.trim().is_empty() || model_id.trim().is_empty() || !is_secure_url(base_url) {
         return GenieStatus {
             configured: false,
-            reason: "GENIE_API_KEY, GENIE_BASE_URL (http/https) and GENIE_MODEL_ID must all be configured; no network request is made.".into(),
+            reason: "GENIE_API_KEY, GENIE_BASE_URL (https, without credentials) and GENIE_MODEL_ID must all be configured; no network request is made.".into(),
             model_id: None,
             base_url: None,
         };
@@ -63,13 +74,33 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_non_http_base_url() {
-        let env = BTreeMap::from([
-            ("GENIE_API_KEY".into(), "placeholder".into()),
-            ("GENIE_BASE_URL".into(), "not-a-url".into()),
-            ("GENIE_MODEL_ID".into(), "genie-4".into()),
-        ]);
-        assert!(!status_from(&env).configured);
+    fn accepts_only_https_without_credentials() {
+        let configured = |url: &str| {
+            status_from(&BTreeMap::from([
+                ("GENIE_API_KEY".into(), "placeholder".into()),
+                ("GENIE_BASE_URL".into(), url.into()),
+                ("GENIE_MODEL_ID".into(), "genie-4".into()),
+            ]))
+            .configured
+        };
+        for url in [
+            "https://example.invalid",
+            "HTTPS://example.invalid:8443/v1/@me",
+        ] {
+            assert!(configured(url), "{url}");
+        }
+        for url in [
+            "",
+            "not-a-url",
+            "http://example.invalid",
+            "https://",
+            "https:///path",
+            "https://user:pw@example.invalid",
+            "https://token@example.invalid/v1",
+            "https://example.invalid\n",
+        ] {
+            assert!(!configured(url), "{url}");
+        }
     }
 
     #[test]

@@ -39,13 +39,13 @@ UI ─ src/local-store.ts（状态机、串行队列、代际检查）─ src/cr
 
 | 命令 | 参数 | 行为 |
 | --- | --- | --- |
-| `load_state` | – | 返回 `{ generation, mode, snapshot, envelope, legacyEncrypted, unreadableKeys }`；`mode` 为 `empty`、`plain`、`vault`、`legacy-encrypted`、`conflict`。任何错误都报错，不返回空。 |
-| `commit_plain` | `expectedGeneration, snapshot, leaveVault` | 单个 IMMEDIATE 事务。存在信封或旧密文时，只有 `leaveVault=true` 才允许，并在同一事务内删除密文。 |
-| `commit_vault` | `expectedGeneration, envelope` | 单个 IMMEDIATE 事务写信封并删除全部明文行与旧密文。同一 `vaultId` 的 `revision` 必须增大、`keyEpoch` 不得减小。首次进入加密时 VACUUM 并清理旧目录与 `local-files`。返回 `{ generation, leftovers }`。 |
+| `load_state` | – | 返回 `{ generation, mode, snapshot, envelope, legacyEncrypted, unreadableKeys, unreadableRows, unimported }`；`mode` 为 `empty`、`plain`、`vault`、`legacy-encrypted`、`conflict`。没有明文行时 `snapshot` 为 `null`；旧密文与残留明文并存时报 `legacy-encrypted`。`unreadableRows` 含不可读行的原文（非文本用十六进制）；`unimported` 是含未导入记录的旧位置。任何错误都报错，不返回空。 |
+| `commit_plain` | `expectedGeneration, snapshot, leaveVault, resolveConflict` | 单个 IMMEDIATE 事务。存在信封或旧密文时，只有 `leaveVault=true` 才允许，并在同一事务内删除密文。 |
+| `commit_vault` | `expectedGeneration, envelope, resolveConflict` | `envelope` 是 JSON 文本。单个 IMMEDIATE 事务写信封并删除全部明文行与旧密文。同一 `vaultId` 的 `revision` 必须增大、`keyEpoch` 不得减小。首次进入加密时 VACUUM，并清理 `local-files` 和已核对的旧目录（含旧标识的 WebView 存储）；未核对的旧目录保留并报告。返回 `{ generation, leftovers }`。 |
 | `clear_state` | – | 逐处删除并核对，返回 `{ generation, leftovers }`；`leftovers` 非空即未完全删除。 |
 | `write_export` | `name, contents` | 以 0600、不覆盖的方式写入“下载”目录，返回实际路径。 |
 
-代际不符返回 `generation_conflict`；调用方必须重新读取，不得强行写入。
+代际不符返回 `generation_conflict`；调用方必须重新读取，不得强行写入。信封与其他内容并存时返回 `state_conflict`，只有用户选定后以 `resolveConflict=true` 提交才会丢弃其他内容。全部错误码见 [桌面外壳](../docs/desktop-shell.md) 第 2 节。
 
 ## 4. 设备桥协议 `tacitweave-bridge-2`
 

@@ -58,7 +58,10 @@ test('a full browser storage keeps the change visible and retryable', async ({ p
   await page.evaluate(() => {
     const { setItem } = Storage.prototype
     Storage.prototype.setItem = function (name, value) {
-      if (name === 'tacitweave.state.v2') throw new DOMException('full', 'QuotaExceededError')
+      if (name === 'tacitweave.state.v2') {
+        Object.assign(window, { refused: ((window as unknown as { refused?: number }).refused ?? 0) + 1 })
+        throw new DOMException('full', 'QuotaExceededError')
+      }
       setItem.call(this, name, value)
     }
     Object.assign(window, { restoreStorage: () => { Storage.prototype.setItem = setItem } })
@@ -69,7 +72,11 @@ test('a full browser storage keeps the change visible and retryable', async ({ p
   await expectAccessible(page)
   expect(chinese(await notice.innerText())).toEqual([])
   expect((await webState(page))!.snapshot!.field.links).toHaveLength(2)
+  const refused = () => page.evaluate(() => (window as unknown as { refused: number }).refused)
+  const before = await refused()
   await notice.getByRole('button', { name: 'Save again' }).click()
+  // The retry runs later than the click; restoring the storage first would let it succeed.
+  await expect.poll(refused).toBeGreaterThan(before)
   await expect(notice).toBeVisible()
   await page.evaluate(() => (window as unknown as { restoreStorage(): void }).restoreStorage())
   await notice.getByRole('button', { name: 'Save again' }).click()

@@ -3,7 +3,7 @@
 // All keys here are generated for one test run and thrown away.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createPrivateKey, generateKeyPairSync, verify, type KeyObject } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -39,7 +39,8 @@ beforeAll(() => {
 
 let directory: string
 const read = (name: string) => JSON.parse(readFileSync(join(directory, name), 'utf8'))
-const write = (name: string, value: unknown) => writeFileSync(join(directory, name), JSON.stringify(value))
+const text = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
+const write = (name: string, value: unknown) => writeFileSync(join(directory, name), text(value))
 /** Signs whatever is in the directory, as a maintainer who saw the given trust state would. */
 const signRelease = (sequence = 1, signer = one) => {
   const manifest = createManifest(directory, { publisher: emptyTrust.publisher, version, commit, trustSequence: sequence })
@@ -135,6 +136,19 @@ describe('release verification', () => {
     signRelease()
     expect(() => verifyWith(1, { version: '0.3.0' })).toThrow(/expected 0.3.0/)
     expect(() => verifyWith(1, { commit: 'd'.repeat(40) })).toThrow(/expected d/)
+  })
+
+  it.each([manifestName, signaturesName])('rejects duplicate keys and any other layout in %s', name => {
+    signRelease()
+    const original = readFileSync(join(directory, name), 'utf8')
+    const extra = name === manifestName ? '"version": "9.9.9", "files": [{ "name": "evil" }],' : '"epoch": 9,'
+    for (const changed of [original.replace('{', `{ ${extra}`), JSON.stringify(JSON.parse(original)), `${original}\n`]) {
+      writeFileSync(join(directory, name), changed)
+      expect(() => verifyWith()).toThrow(/not in the layout this tool writes/)
+    }
+    // A checkout that converts line endings hides nothing.
+    writeFileSync(join(directory, name), original.replaceAll('\n', '\r\n'))
+    expect(verifyWith().epoch).toBe(1)
   })
 
   it('checks every file: altered, missing, extra, linked and unsafe names', () => {
@@ -238,11 +252,32 @@ describe('command line', () => {
     expect(existsSync('scripts/no-keys-here')).toBe(false)
   }, 30_000)
 
+  it('never drops a check because its value is empty', () => {
+    signRelease()
+    const trust = join(base, 'empty-values-trust.json')
+    writeFileSync(trust, text(history[1]))
+    const verifyCli = (...extra: string[]) => run(['verify', directory, '--version', version, '--trust', trust, ...extra])
+    for (const extra of [['--commit', ''], ['--commit='], ['--commit', commit.slice(0, 7)], ['--min-sequence', ''], ['--min-sequence=']]) {
+      const result = verifyCli(...extra)
+      expect(result.status, extra.join(' ')).toBe(2)
+      expect(result.stdout).toBe('')
+    }
+    expect(verifyCli('--commit', 'd'.repeat(40)).status).toBe(1)
+    expect(verifyCli('--min-sequence', '2').status).toBe(1)
+    expect(verifyCli('--commit', commit, '--min-sequence', '1').stdout).not.toMatch(/not compared/)
+    const without = verifyCli()
+    expect(without.status).toBe(0)
+    expect(without.stdout).toMatch(/commit was not compared/)
+    expect(() => verifyWith(1, { commit: '' })).toThrow(/expected/)
+    writeFileSync(trust, text(history[1]).replace('{', '{ "publisher": "someone/else",'))
+    expect(verifyCli('--commit', commit).stderr).toMatch(/not in the layout/)
+  }, 60_000)
+
   it('runs the whole flow with encrypted keys', () => {
     const passphrase = 'synthetic test passphrase'
     const keys = join(base, 'cli-keys')
     const trust = join(base, 'cli-trust.json')
-    writeFileSync(trust, JSON.stringify(emptyTrust))
+    writeFileSync(trust, text(emptyTrust))
     const ok = (args: string[]) => { const result = run([...args, '--trust', trust], passphrase); expect(result.stderr).toBe(''); expect(result.stdout).not.toContain(passphrase); return result.stdout }
     ok(['keygen', '--recovery-root', '--out', keys, '--passphrase-stdin'])
     ok(['keygen', '--epoch', '1', '--out', keys, '--passphrase-stdin'])
@@ -289,5 +324,57 @@ describe.skipIf(!openssl)('cross-check with the OpenSSL command line (skipped wi
     const statement = history[1].statements[0]
     const bytes = Buffer.from(JSON.stringify(['tacitweave-release', 1, 'key-statement', emptyTrust.publisher, 1, statement.previous, 'introduce', 1, statement.issuedAt, statement.keys.map((key: any) => [key.algorithm, key.publicKey])]))
     expect(opensslVerifies(bytes, statement.signature.value, history[1].recoveryRoot)).toBe(true)
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('release scripts, run with stand-ins for gh and codesign', () => {
+  /** Puts a command first in PATH that records its arguments, one call per line. */
+  const recorder = (name: string) => {
+    const bin = mkdtempSync(join(base, 'bin-'))
+    const log = join(bin, 'log')
+    writeFileSync(log, '')
+    writeFileSync(join(bin, name), `#!/bin/sh\necho "$*" >> "${log}"\n`, { mode: 0o755 })
+    return { PATH: `${bin}:${process.env.PATH}`, calls: () => readFileSync(log, 'utf8').trim().split('\n') }
+  }
+
+  it('checks each asset against the workflow that built it and against the tag commit', () => {
+    const workflow = readFileSync('.github/workflows/release-verify.yml', 'utf8')
+    const step = /- name: Check build provenance\n[\s\S]*?run: \|\n((?: {10}.*\n)+)/.exec(workflow)![1].replace(/^ {10}/gm, '')
+    const temp = mkdtempSync(join(base, 'runner-'))
+    mkdirSync(join(temp, 'release'))
+    for (const name of ['Tacitweave_0.2.0_amd64.deb', 'SHA256SUMS.txt', 'Tacitweave-v0.2.0-macos-arm64.zip', 'SHA256SUMS-macos.txt', manifestName, signaturesName]) writeFileSync(join(temp, 'release', name), '')
+    const gh = recorder('gh')
+    const result = spawnSync('bash', ['-e', '-c', step], { encoding: 'utf8', env: { ...process.env, PATH: gh.PATH, RUNNER_TEMP: temp, GITHUB_REPOSITORY: 'o/r', TAG: 'v0.2.0', COMMIT: commit } })
+    expect(result.stderr).toBe('')
+    const expected = (file: string, name: string) => `attestation verify ${file} --repo o/r --signer-workflow o/r/.github/workflows/${name} --source-ref refs/tags/v0.2.0 --source-digest ${commit}`
+    expect(gh.calls().sort()).toEqual([
+      expected('SHA256SUMS-macos.txt', 'macos-signed.yml'), expected('SHA256SUMS.txt', 'desktop-build.yml'),
+      expected('Tacitweave-v0.2.0-macos-arm64.zip', 'macos-signed.yml'), expected('Tacitweave_0.2.0_amd64.deb', 'desktop-build.yml'),
+    ].sort())
+  })
+
+  it('signs the local ad-hoc build with the hardened runtime', () => {
+    const project = mkdtempSync(join(base, 'project-'))
+    mkdirSync(join(project, 'scripts'))
+    mkdirSync(join(project, 'apps/desktop/src-tauri/target/release/bundle/macos/Tacitweave.app'), { recursive: true })
+    copyFileSync('scripts/desktop-sign-adhoc.sh', join(project, 'scripts/desktop-sign-adhoc.sh'))
+    const codesign = recorder('codesign')
+    expect(spawnSync('sh', [join(project, 'scripts/desktop-sign-adhoc.sh')], { encoding: 'utf8', env: { ...process.env, PATH: codesign.PATH } }).status).toBe(0)
+    expect(codesign.calls()[0]).toMatch(/--options runtime /)
+  })
+})
+
+describe('documented release checks', () => {
+  it('names the signer workflow of both platforms', () => {
+    for (const path of ['docs/release-process.md', '.github/workflows/desktop-build.yml']) {
+      for (const name of ['desktop-build.yml', 'macos-signed.yml']) expect(readFileSync(path, 'utf8'), path).toMatch(new RegExp(`--signer-workflow \\S+/\\.github/workflows/${name.replace('.', '\\.')}`))
+    }
+  })
+
+  it('puts the local check before publication and the workflow after it', () => {
+    const guide = readFileSync('docs/release-signing.md', 'utf8')
+    const order = ['release-signature.mjs verify', '--draft=false', '`Verify release signatures`'].map(part => guide.indexOf(part))
+    expect(order[0]).toBeGreaterThan(0)
+    expect(order).toEqual([...order].sort((a, b) => a - b))
   })
 })

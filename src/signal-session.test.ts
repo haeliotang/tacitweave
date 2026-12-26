@@ -27,6 +27,13 @@ describe('signal sessions', () => {
     expect(session.summary.quality).toMatchObject({ maxGapMs: 1000, gapsOverOneSecond: 0 })
   })
 
+  it('summarises the longest capture the client allows', () => {
+    const samples = Array.from({ length: 500_000 }, (_, index) => ({ tMs: index * 4 + (index > 250_000 ? 5000 : 0), kind: 'heart_rate' as const, value: 70, sourceId: 'simulated' }))
+    const { summary } = createSignalSession({ ...timeline, samples })
+    expect(summary.bySource).toMatchObject([{ sampleCount: 500_000, maxGapMs: 5004 }])
+    expect(summary.quality).toMatchObject({ maxGapMs: 5004, gapsOverOneSecond: 1 })
+  })
+
   it('rejects malformed sessions', () => {
     expect(isSignalSession({ version: 'signal-session-v1' })).toBe(false)
   })

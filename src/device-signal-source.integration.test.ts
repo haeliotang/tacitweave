@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket, { type WebSocket as Socket } from 'ws'
 import { bridgeLimits } from './bci3-packet'
 import { listen, sendPackets, serveHandshake, testHello, waitFor } from './bci3-test-bridge'
@@ -160,6 +160,39 @@ describe('WebSocketSignalSource reconnect', () => {
     expect(source.stop().samples).toHaveLength(2)
     expect(source.health()).toMatchObject({ reconnects: 1, samples: 2, maxGapMs: 800 })
   })
+
+  /** Real sockets, but no long waits between attempts. */
+  const shortenDelays = () => {
+    const real = globalThis.setTimeout
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...rest: []) => real(run, ms > 200 && ms < 5000 ? 1 : ms === 5000 ? 500 : ms, ...rest)) as typeof setTimeout)
+    cleanups.push(() => spy.mockRestore())
+  }
+
+  it('gives up on a bridge that was never verified', async () => {
+    const { server } = await serve(socket => socket.close(1001))
+    shortenDelays()
+    const { events } = connect(server.url)
+    await waitFor(() => events.at(-1) === 'error:bridge_reconnect_exhausted', 15_000)
+    expect(server.connections).toBe(9)
+  }, 20_000)
+
+  it('keeps trying after an outage longer than that once capture has started', async () => {
+    let connection = 0
+    const { server } = await serve((socket, port) => {
+      connection += 1
+      const attempt = connection
+      if (attempt > 1 && attempt < 13) { socket.close(1013); return }
+      serveHandshake(socket, token, port, async frameKey => {
+        await sendPackets(socket, frameKey, [testHello, { ...genuine, tMs: attempt }])
+        if (attempt === 1) socket.close(1001)
+      })
+    })
+    shortenDelays()
+    const { source, events } = connect(server.url)
+    await waitFor(() => source.sampleCount === 2 || events.at(-1)!.startsWith('error'), 20_000)
+    expect(events.at(-1)).toBe('connected')
+    expect(source.stop().samples.map(sample => sample.tMs)).toEqual([1, 13])
+  }, 30_000)
 
   it('does not report a connection, and does not reset its attempts, for a peer that only accepts', async () => {
     const { server } = await serve(socket => socket.close(1001))

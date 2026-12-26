@@ -37,8 +37,17 @@ function exactKeys(value, keys, what) {
   check(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).sort().join() === [...keys].sort().join(), `${what}: unexpected structure`)
 }
 
+const formatJson = value => `${JSON.stringify(value, null, 2)}\n`
+
+/** Only the layout this tool writes: with duplicate keys a reader could see other values than the verified ones. */
 function readJson(path) {
-  try { return JSON.parse(readFileSync(path, 'utf8')) } catch (error) { return fail(`cannot read ${path}: ${error.message}`) }
+  let text, value
+  try {
+    text = readFileSync(path, 'utf8').replaceAll('\r\n', '\n')
+    value = JSON.parse(text)
+  } catch (error) { fail(`cannot read ${path}: ${error.message}`) }
+  check(text === formatJson(value), `${path} is not in the layout this tool writes (duplicate keys, or edited by hand)`)
+  return value
 }
 
 function decode(text, what) {
@@ -210,7 +219,7 @@ export function verifyRelease(directory, trust, { version, commit, minSequence =
   checkManifest(manifest)
   check(manifest.publisher === state.publisher, 'manifest names another publisher')
   check(manifest.version === version, `manifest is for version ${manifest.version}, expected ${version}`)
-  check(!commit || manifest.commit === commit, `manifest is for commit ${manifest.commit}, expected ${commit}`)
+  check(commit === undefined || manifest.commit === commit, `manifest is for commit ${manifest.commit}, expected ${commit}`)
 
   const bundle = readJson(join(directory, signaturesName))
   exactKeys(bundle, ['format', 'formatVersion', 'epoch', 'signatures'], 'signature file')
@@ -256,7 +265,7 @@ export function generateKeys(path, { epoch, passphrase }) {
     return exportPublic(algorithm, privateKey)
   })
   const publicFile = join(directory, epoch === undefined ? 'recovery-root.public.json' : `epoch-${epoch}.public.json`)
-  writeFileSync(publicFile, `${JSON.stringify({ epoch: epoch ?? null, keys }, null, 2)}\n`, { flag: 'wx' })
+  writeFileSync(publicFile, formatJson({ epoch: epoch ?? null, keys }), { flag: 'wx' })
   return { directory, publicFile, keys }
 }
 
@@ -298,7 +307,7 @@ function main(argv) {
     const text = readFileSync(0, 'utf8').replace(/\r?\n$/, '')
     return text.length >= 15 ? text : fail('the passphrase needs at least 15 characters', 'usage')
   }
-  const write = (path, value) => { writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx' }); console.log(`wrote ${path}`) }
+  const write = (path, value) => { writeFileSync(path, formatJson(value), { flag: 'wx' }); console.log(`wrote ${path}`) }
 
   if (command === 'status') {
     const trust = readJson(values.trust)
@@ -309,8 +318,8 @@ function main(argv) {
     if (![...state.epochs.values()].some(epoch => epoch.status === 'active')) console.log('no active release key: releases are unsigned')
   } else if (command === 'keygen') {
     need('out')
-    if (Boolean(values.epoch) === Boolean(values['recovery-root'])) fail('choose --epoch N or --recovery-root', 'usage')
-    const result = generateKeys(values.out, { epoch: values.epoch ? number('epoch') : undefined, passphrase: passphrase() })
+    if ((values.epoch !== undefined) === Boolean(values['recovery-root'])) fail('choose --epoch N or --recovery-root', 'usage')
+    const result = generateKeys(values.out, { epoch: values.epoch !== undefined ? number('epoch') : undefined, passphrase: passphrase() })
     console.log(`private keys are in ${result.directory}; keep them offline\npublic keys: ${result.publicFile}`)
     if (!values['passphrase-stdin']) console.log('warning: the private keys are not encrypted (use --passphrase-stdin)')
   } else if (command === 'authorize-keys') {
@@ -321,7 +330,7 @@ function main(argv) {
     check(announced.epoch === epoch, `${values.public} is for epoch ${announced.epoch}`)
     const next = authorizeKeys(readJson(values.trust), loadPrivateKey(values['root-key'], rootAlgorithm, passphrase()), { action: values.action, epoch, keys: announced.keys })
     const temporary = `${values.trust}.tmp`
-    writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, { flag: 'wx' })
+    writeFileSync(temporary, formatJson(next), { flag: 'wx' })
     renameSync(temporary, values.trust)
     console.log(`${values.action} epoch ${epoch}: trust sequence is now ${next.statements.length}; review and commit ${values.trust}`)
   } else if (!directory) {
@@ -342,8 +351,11 @@ function main(argv) {
     write(join(directory, signaturesName), signManifest(manifest, readJson(values.trust), epoch, keys))
   } else if (command === 'verify') {
     need('version')
-    const result = verifyRelease(directory, readJson(values.trust), { version: values.version, commit: values.commit, minSequence: values['min-sequence'] ? number('min-sequence') : 0, allowRetired: values['allow-retired'] })
+    // An unset shell variable gives an empty value; it must not turn a check off.
+    if (values.commit !== undefined && !/^[0-9a-f]{40}$/.test(values.commit)) fail('--commit must be a full commit id', 'usage')
+    const result = verifyRelease(directory, readJson(values.trust), { version: values.version, commit: values.commit, minSequence: values['min-sequence'] !== undefined ? number('min-sequence') : 0, allowRetired: values['allow-retired'] })
     console.log(`VERIFIED: ${result.manifest.publisher} ${result.manifest.version}, commit ${result.manifest.commit}, ${result.manifest.files.length} files, ${requiredAlgorithms.join(' + ')}, epoch ${result.epoch} (${result.status}), trust sequence ${result.sequence}`)
+    if (values.commit === undefined) console.log('the commit was not compared with an expected one (use --commit)')
   } else fail(`unknown command: ${command}`, 'usage')
 }
 

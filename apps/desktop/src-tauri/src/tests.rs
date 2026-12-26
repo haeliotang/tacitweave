@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use crate::{
-    files::{self, Locations},
-    storage::{Cleaned, MAX_ENVELOPE_BYTES, MAX_PLAINTEXT_BYTES, Mode, Store},
+    files::{self, Locations, MAX_EXPORT_BYTES},
+    storage::{Cleaned, LoadedState, MAX_ENVELOPE_BYTES, MAX_PLAINTEXT_BYTES, Mode, Store},
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -192,7 +192,7 @@ fn serialises_the_documented_field_names() {
     );
     assert_eq!(
         serde_json::to_value(store.load().unwrap()).unwrap(),
-        json!({ "generation": 0, "mode": "legacy-encrypted", "snapshot": null, "envelope": null, "legacyEncrypted": LEGACY, "unreadableKeys": [] })
+        json!({ "generation": 0, "mode": "legacy-encrypted", "snapshot": null, "envelope": null, "legacyEncrypted": LEGACY, "unreadableKeys": [], "unreadableRows": [], "unimported": [] })
     );
 }
 
@@ -528,7 +528,14 @@ fn hostile_json_is_an_error_not_a_crash() {
             [],
         )
         .unwrap();
-    let mut keys = store.load().unwrap().unreadable_keys;
+    let state = store.load().unwrap();
+    let raw_text = |key: &str| {
+        let row = state.unreadable_rows.iter().find(|row| row.key == key);
+        row.map(|row| (row.encoding, row.value.as_str())).unwrap()
+    };
+    assert_eq!(raw_text("motifs"), ("text", deep.as_str()));
+    assert_eq!(raw_text("experience_spaces"), ("hex", "ff"));
+    let mut keys = state.unreadable_keys;
     keys.sort();
     let mut expected = PLAIN_KEYS;
     expected.sort();
@@ -786,16 +793,136 @@ fn legacy_database_is_imported_and_kept_until_the_vault() {
     fs::create_dir_all(sandbox.web()).unwrap();
     let store = sandbox.store();
     let state = store.load().unwrap();
-    assert_eq!(state.snapshot.unwrap()["motifs"][0]["name"], "legacy");
+    assert_eq!(first_name(&state), "legacy");
     assert!(sandbox.legacy().join("familiweave.db").exists());
     assert!(!sandbox.data().join("tacitweave.db.migrating").exists());
 
     fs::create_dir_all(sandbox.data().join("local-files")).unwrap();
     fs::write(sandbox.data().join("local-files/export.json"), "{}").unwrap();
-    clean(store.commit_vault(0, &envelope("v", 1, 1), false).unwrap());
+    assert_eq!(state.unimported, Vec::<String>::new());
+    clean(
+        store
+            .commit_vault(state.generation, &envelope("v", 1, 1), false)
+            .unwrap(),
+    );
     assert!(!sandbox.legacy().exists());
     assert!(!sandbox.web().exists());
     assert!(!sandbox.data().join("local-files").exists());
+}
+
+fn first_name(state: &LoadedState) -> &str {
+    state.snapshot.as_ref().unwrap()["motifs"][0]["name"]
+        .as_str()
+        .unwrap()
+}
+
+fn write_database(path: PathBuf, name: &str) -> String {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    v015_save(&Connection::open(&path).unwrap(), name);
+    path.parent().unwrap().to_str().unwrap().to_string()
+}
+
+#[test]
+fn a_second_legacy_database_is_reported_and_never_deleted_unseen() {
+    let sandbox = Sandbox::new();
+    write_legacy(&sandbox);
+    let path = sandbox
+        .0
+        .join("support/com.iceptless.tacitweave/tacitweave.db");
+    let second = write_database(path.clone(), "SECOND-ONLY-COPY");
+    let web = sandbox.0.join("webkit/com.iceptless.tacitweave");
+    fs::create_dir_all(&web).unwrap();
+    let kept = [second, web.to_str().unwrap().to_string()];
+    let before = fs::read(&path).unwrap();
+    let store = sandbox.store();
+    let state = store.load().unwrap();
+    assert_eq!(first_name(&state), "legacy");
+    assert_eq!(state.unimported, kept);
+    clean(store.commit_vault(1, &envelope("v", 1, 1), false).unwrap());
+    assert!(!sandbox.legacy().exists());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    // Still reported after a restart, until the user deletes everything.
+    let store = sandbox.store();
+    assert_eq!(store.load().unwrap().unimported, kept);
+    clean(store.clear().unwrap());
+    assert!(!path.exists() && !web.exists());
+    assert!(store.load().unwrap().unimported.is_empty());
+}
+
+#[test]
+fn a_database_that_was_never_written_still_receives_the_legacy_records() {
+    let sandbox = Sandbox::new();
+    // v0.1.5 left this after a migration error, and may have saved empty lists.
+    fs::create_dir_all(sandbox.data()).unwrap();
+    v015_save(&sandbox.raw(), "x");
+    sandbox
+        .raw()
+        .execute(
+            "UPDATE local_state SET value = '[]' WHERE key = 'motifs'",
+            [],
+        )
+        .unwrap();
+    let early = sandbox.store();
+    assert_eq!(early.load().unwrap().generation, 0);
+    write_legacy(&sandbox);
+    let store = sandbox.store();
+    let state = store.load().unwrap();
+    assert_eq!((state.generation, first_name(&state)), (1, "legacy"));
+    // An instance that saw the empty database cannot write over the import.
+    assert_eq!(
+        early
+            .commit_plain(0, &snapshot("a"), false, false)
+            .unwrap_err(),
+        "generation_conflict"
+    );
+    clean(store.commit_vault(1, &envelope("v", 1, 1), false).unwrap());
+    assert!(!sandbox.legacy().exists());
+}
+
+#[test]
+fn a_legacy_database_that_differs_or_changed_is_kept() {
+    // Already imported by v0.1.5: the same rows are verified, others are not.
+    for (current, is_kept) in [("legacy", false), ("edited", true)] {
+        let sandbox = Sandbox::new();
+        write_legacy(&sandbox);
+        fs::create_dir_all(sandbox.data()).unwrap();
+        v015_save(&sandbox.raw(), current);
+        let store = sandbox.store();
+        let state = store.load().unwrap();
+        assert_eq!(first_name(&state), current);
+        assert_eq!(!state.unimported.is_empty(), is_kept);
+        clean(store.commit_vault(0, &envelope("v", 1, 1), false).unwrap());
+        assert_eq!(sandbox.legacy().exists(), is_kept);
+    }
+    // The old app wrote to it after the import.
+    let sandbox = Sandbox::new();
+    write_legacy(&sandbox);
+    let store = sandbox.store();
+    store.load().unwrap();
+    let path = sandbox.legacy().join("familiweave.db");
+    v015_save(&Connection::open(&path).unwrap(), "written later");
+    clean(store.commit_vault(1, &envelope("v", 1, 1), false).unwrap());
+    assert!(path.exists());
+    assert_eq!(sandbox.store().load().unwrap().unimported.len(), 1);
+}
+
+#[test]
+fn a_damaged_legacy_database_beside_records_is_kept_and_does_not_block() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .store()
+        .commit_plain(0, &snapshot("a"), false, false)
+        .unwrap();
+    fs::create_dir_all(sandbox.legacy()).unwrap();
+    let source = sandbox.legacy().join("familiweave.db");
+    fs::write(&source, "not a database".repeat(100)).unwrap();
+    let store = sandbox.store();
+    assert_eq!(
+        store.load().unwrap().unimported,
+        [sandbox.legacy().to_str().unwrap()]
+    );
+    clean(store.commit_vault(1, &envelope("v", 1, 1), false).unwrap());
+    assert!(source.exists());
 }
 
 #[test]
@@ -935,7 +1062,7 @@ fn leftovers_are_reported_and_retried() {
     fs::write(outside.join("keep.txt"), "keep").unwrap();
     symlink(&outside, sandbox.data().join("local-files")).unwrap();
 
-    let mut result = store.commit_vault(0, &envelope("v", 1, 1), false).unwrap();
+    let mut result = store.commit_vault(1, &envelope("v", 1, 1), false).unwrap();
     result.leftovers.sort();
     let mut expected = [
         sandbox.legacy().to_str().unwrap().to_string(),
@@ -951,7 +1078,7 @@ fn leftovers_are_reported_and_retried() {
     assert!(!sandbox.legacy().join("familiweave.db").exists());
     assert_eq!(store.load().unwrap().mode, Mode::Vault);
 
-    let again = store.commit_vault(1, &envelope("v", 1, 2), false).unwrap();
+    let again = store.commit_vault(2, &envelope("v", 1, 2), false).unwrap();
     assert_eq!(again.leftovers.len(), 2);
     assert_eq!(store.clear().unwrap().leftovers.len(), 2);
     assert_eq!(
@@ -961,31 +1088,47 @@ fn leftovers_are_reported_and_retried() {
 
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
     fs::remove_file(sandbox.data().join("local-files")).unwrap();
-    clean(store.commit_vault(3, &envelope("v", 1, 1), false).unwrap());
+    clean(store.commit_vault(4, &envelope("v", 1, 1), false).unwrap());
     assert!(!sandbox.legacy().exists());
 }
 
 #[test]
 fn an_interrupted_clean_up_resumes_at_the_next_start() {
     let sandbox = Sandbox::new();
+    write_legacy(&sandbox);
     let store = sandbox.store();
-    store.commit_vault(0, &envelope("v", 1, 1), false).unwrap();
+    store.load().unwrap();
+    let verified = |raw: &Connection| -> String {
+        raw.query_row(
+            "SELECT value FROM local_meta WHERE key = 'legacy_verified'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let verified = verified(&sandbox.raw());
+    store.commit_vault(1, &envelope("v", 1, 1), false).unwrap();
     drop(store);
     // The state after a kill between the commit and the clean-up.
-    sandbox
-        .raw()
-        .execute(
-            "INSERT INTO local_meta (key, value) VALUES ('pending_cleanup', 'vacuum')",
-            [],
-        )
-        .unwrap();
     write_legacy(&sandbox);
+    for (key, value) in [
+        ("pending_cleanup", "vacuum"),
+        ("legacy_verified", &verified),
+    ] {
+        sandbox
+            .raw()
+            .execute(
+                "INSERT INTO local_meta (key, value) VALUES (?1, ?2)",
+                (key, value),
+            )
+            .unwrap();
+    }
     assert_eq!(sandbox.store().load().unwrap().mode, Mode::Vault);
     assert!(!sandbox.legacy().exists());
     assert!(
         !dump(&sandbox.raw())
             .iter()
-            .any(|row| row.contains("pending_cleanup"))
+            .any(|row| row.contains("pending_cleanup") || row.contains("legacy_verified"))
     );
 }
 
@@ -1095,7 +1238,7 @@ fn exports_never_overwrite() {
         assert!(path.ends_with("link-1.json"));
         assert!(!sandbox.0.join("elsewhere").exists());
     }
-    let oversize = "a".repeat(MAX_ENVELOPE_BYTES + 1);
+    let oversize = "a".repeat(MAX_EXPORT_BYTES + 1);
     assert_eq!(
         files::write_export(&directory, "large.json", &oversize).unwrap_err(),
         "payload_too_large"
@@ -1252,7 +1395,7 @@ fn commands_match_the_documented_interface() {
     assert_eq!(
         call("load_state", json!({})),
         Ok(
-            json!({ "generation": 5, "mode": "empty", "snapshot": null, "envelope": null, "legacyEncrypted": null, "unreadableKeys": [] })
+            json!({ "generation": 5, "mode": "empty", "snapshot": null, "envelope": null, "legacyEncrypted": null, "unreadableKeys": [], "unreadableRows": [], "unimported": [] })
         )
     );
     assert_eq!(call("db_status", json!({})).unwrap()["schema_version"], 3);
