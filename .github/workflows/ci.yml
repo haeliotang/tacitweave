@@ -124,6 +124,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.94.0
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop/src-tauri -> target
@@ -138,6 +139,8 @@ jobs:
       - run: pnpm build
         env:
           VITE_SOURCE_COMMIT: ${{ github.sha }}
+      - run: cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - run: cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
 
   platforms:
@@ -169,7 +172,7 @@ jobs:
         with:
           workspaces: apps/desktop/src-tauri -> target
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run crypto bridge release-signature updater-manifest evidence-manifest
+      - run: pnpm exec vitest run crypto bridge store raw-state backup release-signature updater-manifest evidence-manifest
       - run: pnpm build
       - run: cargo test --manifest-path rust/Cargo.toml --locked
       - run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
