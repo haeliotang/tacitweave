@@ -1,26 +1,27 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
- * One-time migration from the former Familiweave localStorage namespace.
- * Keep these legacy strings here only; the rest of the app uses Tacitweave keys.
+ * localStorage layouts written up to v0.1.5, read here and nowhere else:
+ * one key per collection (also mirrored on desktop), one ciphertext key, a
+ * separate PIN record, and the former Familiweave namespace.
  */
 export const legacyStoragePrefix = 'familiweave.'
 export const storageMigrationMarker = 'tacitweave.storage-migration.v1'
+const currentPrefix = 'tacitweave.'
 
-const suffixes = [
-  'motifs.v1',
-  'relationship-triggers.v1',
-  'field-layout.v1',
-  'signal-sessions.v1',
-  'captures.v1',
-  'symbolic-sessions.v1',
-  'app-lock.v1',
-  'app-lock-lockout.v1',
-  'autolock-ms',
-  'theme',
-  'lang',
-  'encrypted-state.v1',
-]
+const collectionSuffixes = {
+  motifs: 'motifs.v1',
+  relationships: 'relationship-triggers.v1',
+  field: 'field-layout.v1',
+  signals: 'signal-sessions.v1',
+  captures: 'captures.v1',
+  symbolicSessions: 'symbolic-sessions.v1',
+  spaces: 'experience-spaces.v2',
+} as const
+const encryptedSuffix = 'encrypted-state.v1'
+const lockSuffix = 'app-lock.v1'
+const dataSuffixes = [...Object.values(collectionSuffixes), encryptedSuffix]
+const settingSuffixes = ['app-lock-lockout.v1', 'autolock-ms', 'theme', 'lang']
 
 export interface StorageLike {
   getItem(key: string): string | null
@@ -28,28 +29,58 @@ export interface StorageLike {
   removeItem(key: string): void
 }
 
-/** Copy legacy values only into missing Tacitweave keys; never overwrite newer data. */
+/** Move Familiweave values into missing Tacitweave keys; never overwrite, never drop a value that differs. */
 export function migrateLegacyLocalStorage(storage: StorageLike): void {
   if (storage.getItem(storageMigrationMarker) === '1') return
-  for (const suffix of suffixes) {
-    const legacyKey = `${legacyStoragePrefix}${suffix}`
-    const currentKey = `tacitweave.${suffix}`
-    if (storage.getItem(currentKey) !== null) continue
-    const value = storage.getItem(legacyKey)
-    if (value !== null) {
-      try {
-        storage.setItem(currentKey, value)
-      } catch {
-        continue
-      }
+  try {
+    for (const suffix of [...dataSuffixes, lockSuffix, ...settingSuffixes]) {
+      const value = storage.getItem(`${legacyStoragePrefix}${suffix}`)
+      if (value === null) continue
+      const currentKey = `${currentPrefix}${suffix}`
+      if (storage.getItem(currentKey) === null) storage.setItem(currentKey, value)
+      if (storage.getItem(currentKey) === value) storage.removeItem(`${legacyStoragePrefix}${suffix}`)
     }
-    // The legacy copy is safe to remove once the new key exists.
-    if (storage.getItem(currentKey) !== null) storage.removeItem(legacyKey)
+    storage.setItem(storageMigrationMarker, '1')
+  } catch {
+    // Storage is full. What is left keeps its old key, and the next start tries again.
   }
-  storage.setItem(storageMigrationMarker, '1')
 }
 
-/** Remove any remaining legacy keys, including ones added after migration ran. */
-export function removeLegacyLocalStorage(storage: StorageLike): void {
-  for (const suffix of suffixes) storage.removeItem(`${legacyStoragePrefix}${suffix}`)
+export interface OldWebState {
+  /** Collections in snapshot form, or null when there are none. */
+  plain: Record<string, unknown> | null
+  /** The v0.1.5 ciphertext exactly as stored. */
+  encrypted: string | null
+}
+
+export function readOldWebState(storage: StorageLike): OldWebState {
+  const parse = (raw: string): unknown => { try { return JSON.parse(raw) } catch { return raw } }
+  const plain: Record<string, unknown> = {}
+  for (const [name, suffix] of Object.entries(collectionSuffixes)) {
+    const raw = storage.getItem(`${currentPrefix}${suffix}`)
+    // A value that is not JSON stays a string, which the snapshot reader sets aside.
+    if (raw !== null) plain[name] = parse(raw)
+  }
+  // Values the namespace move left behind because a different one was already in place.
+  const quarantine = dataSuffixes.flatMap(suffix => {
+    const raw = storage.getItem(`${legacyStoragePrefix}${suffix}`)
+    return raw === null ? [] : [{ collection: `${legacyStoragePrefix}${suffix}`, value: parse(raw) }]
+  })
+  if (quarantine.length) plain.quarantine = quarantine
+  return {
+    plain: Object.keys(plain).length ? { motifs: [], relationships: [], ...plain } : null,
+    encrypted: storage.getItem(`${currentPrefix}${encryptedSuffix}`),
+  }
+}
+
+const oldKeys = () => [...dataSuffixes, lockSuffix].flatMap(suffix => [`${currentPrefix}${suffix}`, `${legacyStoragePrefix}${suffix}`])
+
+/** Only call this once the same data is confirmed elsewhere, or the user asked to delete everything. */
+export function removeOldWebState(storage: StorageLike): void {
+  for (const key of oldKeys()) storage.removeItem(key)
+}
+
+/** Every old value as raw text, for export when it cannot be opened. */
+export function rawOldWebState(storage: StorageLike): Record<string, string> {
+  return Object.fromEntries(oldKeys().flatMap(key => { const raw = storage.getItem(key); return raw === null ? [] : [[key, raw]] }))
 }

@@ -23,3 +23,8 @@ blob-report/
 *.cer
 *.key
 *.mobileprovision
+*.p8
+*.pem
+*.private.*
+certificate-base64.txt
+base64cert.txt

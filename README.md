@@ -37,9 +37,19 @@ Archived v0.1.1 assets (former name):
 - macOS 12+ Apple Silicon: `Familiweave-v0.1.1-macos-arm64.zip`
 - Windows 10/11 x64: `Familiweave_0.1.1_x64-setup.exe`
 - Linux x86_64: `Familiweave_0.1.1_amd64.AppImage` / `.deb`
-- `SHA256SUMS.txt` for every artifact
+- `SHA256SUMS.txt` for every artifact. It only detects a damaged download; it does not show who built the file.
 
 > v0.1.5 is a Linux/Windows **unsigned** AGPL-3.0-or-later tag build. There is no macOS asset in this release yet. The v0.1.1 archive predates the storage-v2, BCI resilience, topology and LSM-0 work. Research prototype, not for clinical use.
+
+The release workflow attaches a GitHub build attestation to the files it publishes. It shows that this repository's workflow built the file, not that the publisher approved it:
+
+```sh
+gh attestation verify <file> --repo haeliotang/tacitweave \
+  --signer-workflow haeliotang/tacitweave/.github/workflows/desktop-build.yml \
+  --source-ref refs/tags/<tag>
+```
+
+For macOS files, use `macos-signed.yml` instead of `desktop-build.yml`. See the [release process](docs/release-process.md).
 
 Tacitweave is a public research project initiated by **Inceptless** about pre-verbal experience and optional local BCI signals.
 
@@ -150,7 +160,9 @@ The capture becomes an `InnerPlan`, then a 75-second encounter or 180-second spa
 ### 2.4 BCI signal layer
 
 - **BCI-1**: device-agnostic `SignalSource`, LSL-style simulator, local event timeline.
-- **BCI-3**: localhost-only WebSocket bridge with token auth, source provenance
+- **BCI-3**: localhost-only WebSocket bridge. App and bridge prove a shared
+  token to each other without sending it, and every frame is authenticated but
+  not encrypted. It also has source provenance
   (`origin`, `devicePseudonym`, `adapterVersion`), reconnect handling and
   duplicate/identity checks.
 - No implant, no neural decoding, no clinical claims.
@@ -164,10 +176,17 @@ See [BCI open-source landscape](docs/vision/bci-open-source-landscape.md),
 
 ### 2.5 Local encryption, app lock and portable backups
 
-- Optional app lock: PBKDF2 PIN verifier + AES-GCM encrypted local snapshot.
-- When locked, plaintext fragment/relationship/field/signal keys are removed from local storage; the lock screen decrypts only after a successful PIN.
-- Encrypted portable backups use a separate passphrase and AES-GCM; passphrases are never stored and cannot be recovered.
-- These protect local/exported data, not a compromised OS account or a forgotten PIN. Forgotten PIN means deleting local data.
+This describes the current source. The v0.1.5 download still uses the older 4-digit PIN.
+
+- Optional app lock with an unlock passphrase: at least 8 characters, or 12 if only digits. Local records are encrypted with AES-256-GCM; Argon2id (64 MiB, 3 passes) derives the key that opens them.
+- Setting it up shows a recovery key once. It is the only way in if the passphrase is forgotten. Without both, the data cannot be recovered.
+- In the desktop app the encrypted vault replaces the plaintext rows in SQLite in one transaction, and records are no longer mirrored in localStorage. Data locked with a v0.1.5 PIN is read once and must then get a new passphrase.
+- Encrypted portable backups use a separate passphrase of at least 15 characters and have no recovery key.
+- If someone copies the file, protection depends on the passphrase. Some common and repetitive passphrases are refused; passing that check does not prove strength. Nothing here protects against malware or a compromised OS account while the app is unlocked.
+- This is symmetric encryption, not post-quantum public-key encryption, and we make no such claim. Post-quantum signatures appear only in the [release signature design](docs/release-signing.md), which has no active keys yet.
+- [Restoring a vault or backup without the app](docs/restore-without-app.md) (Chinese) needs only Node.js and one script.
+
+Details: [architecture](security/CRYPTO-ARCHITECTURE.md), [policy](security/CRYPTO-POLICY.md) and [threat model](security/THREAT-MODEL.md) (Chinese).
 
 ## 3. Current prototype
 
@@ -179,13 +198,13 @@ See [BCI open-source landscape](docs/vision/bci-open-source-landscape.md),
 | v3 voice summary | 8s volume/pause; explicit consent; no raw audio; session summary in SQLite |
 | Field | Fragment juxtaposition, relationship nodes, perspective switch, timeline, drag/zoom, user links, time filter, demo field |
 | BCI-1 | Signal source contract, simulator, local event timeline |
-| BCI-3 | Local WebSocket bridge: token auth, provenance, reconnect and identity checks; no hardware validation |
+| BCI-3 | Local WebSocket bridge: mutual authentication, provenance, reconnect and identity checks; no hardware validation |
 | Desktop shell | Tauri 2 + Rust; SQLite; app-data-only file API (not an OS sandbox) |
 | Theme | Light / dark theme |
-| App lock | Local PIN + AES-GCM encrypted snapshot; configurable idle auto-lock, 5-attempt/30s PIN lockout; not system lock |
+| App lock | Unlock passphrase and recovery key; Argon2id + AES-256-GCM envelope; configurable idle auto-lock and a wait after repeated wrong attempts; not system lock |
 | Cross-platform | v0.1.5 Linux AppImage/DEB and Windows NSIS, unsigned; macOS signed build pending |
 | Bilingual | Chinese / English UI switch |
-| Data | Local SQLite or browser localStorage; plaintext/encrypted backup export, import, delete; record provenance and signal-session summaries. Deletion includes legacy keys, local-files and old app-data dirs; SQLite uses secure_delete + VACUUM (not a forensic full-disk guarantee) |
+| Data | SQLite in the desktop app (no localStorage mirror), localStorage in the web preview; plaintext/encrypted backup export, import, delete; record provenance and signal-session summaries. Deletion includes legacy keys, local-files and old app-data dirs; SQLite uses secure_delete + VACUUM (not a forensic full-disk guarantee) |
 | Update check | Explicit GitHub Releases check; no auto-download |
 | Accessibility | WCAG A/AA in light/dark themes (structure + contrast) via E2E |
 | Relationship topology | 30/90-day longitudinal comparison of user-authored moments; no partner inference |
@@ -208,13 +227,12 @@ Currently **not** implemented:
 
 ### 3.1 Engineering status
 
-As of v0.1.5 on `main`:
+The source after v0.1.5:
 
-- **262** Vitest unit/integration tests
-- **39** Playwright browser E2E scenarios
-- **8** Rust desktop tests and **10** Rust ops tests
+- Vitest unit/integration tests, Playwright browser E2E, Rust desktop and ops tests; run them as shown in [section 8](#8-run-locally)
+- a crypto inventory check that compares the source with the allowed algorithms
 - WCAG A/AA structural and contrast checks in light/dark themes
-- main JS bundle about **346 KB**, with heavy views lazy-loaded
+- main JS bundle about **315 kB** (99 kB gzipped), with heavy views lazy-loaded
 - v0.1.5 release: **unsigned** Linux AppImage/DEB + Windows NSIS; no macOS asset yet
 - CI: Symbolic space, Rust operational, Browser E2E and License checks
 
@@ -365,8 +383,9 @@ Therefore:
 ## 7. Privacy and boundaries
 
 - Local by default: no server, no account, no sync
-- Tauri stores fragments/relationship moments in SQLite; web preview falls back to localStorage
-- App lock encrypts the local snapshot; encrypted portable backups use a separate passphrase
+- The desktop app stores records in SQLite only; the web preview uses localStorage
+- Without the app lock, local records are not encrypted by the app
+- App lock encrypts the local records; encrypted portable backups use a separate passphrase
 - Voice stores summaries only, not recoverable audio
 - All data can be exported, imported and deleted
 - In acute distress, self-harm or harm-to-others risk, stop and seek real support
@@ -374,7 +393,7 @@ Therefore:
 
 ## 8. Run locally
 
-Requirements: Node.js 22+, pnpm 10 and a Rust toolchain (the desktop crate
+Requirements: Node.js 24.8+, pnpm 10 and a Rust toolchain (the desktop crate
 declares Rust 1.90+). On macOS, Tauri needs Xcode Command Line Tools.
 
 ```sh
@@ -406,6 +425,8 @@ python3 scripts/qol_hrv_verify.py --in <QoL_Stress/data>/ecg.csv
 python3 scripts/wesad_adapter.py --root <WESAD> --out /tmp/wesad-canonical.jsonl
 reuse lint                  # REUSE/SPDX compliance
 pnpm license:js             # JS dependency license check
+pnpm crypto:inventory       # algorithms in the source match the inventory
+node_modules/.bin/tsx scripts/crypto-benchmark.ts  # crypto cost on this machine, as JSON
 pnpm bci:bridge --origin simulated  # local BCI-3 bridge; real adapters use --origin hardware
 pnpm bci:replay --in sample.jsonl   # replay samples with jitter/drop for testing
 pnpm check:symbolic-path
@@ -472,13 +493,15 @@ describe an unsigned local build as signed or notarized.
 - [`src/sil-harness.ts`](src/sil-harness.ts) — deterministic software-in-the-loop failure harness.
 - [`src/source-link.ts`](src/source-link.ts) — AGPL source link with build-time commit.
 - [`src/device-signal-source.ts`](src/device-signal-source.ts) — local device bridge.
-- [`src/local-store.ts`](src/local-store.ts) — SQLite/localStorage snapshot.
+- [`src/local-store.ts`](src/local-store.ts) — storage state machine over SQLite or localStorage.
 - [`src/desktop-shell.tsx`](src/desktop-shell.tsx) — three-pane workspace.
 - [`src/i18n.tsx`](src/i18n.tsx) — Chinese/English UI.
 - [`apps/desktop/src-tauri/`](apps/desktop/src-tauri/) — Tauri 2 Rust host.
 - [`docs/inner/`](docs/inner/) — formats, v0–v3 and capture boundaries.
 - [`docs/vision/`](docs/vision/) — BCI landscape, BCI-1/2/3, LSM/relationship path.
-- [`scripts/bci3-bridge.ts`](scripts/bci3-bridge.ts) — local token-authenticated WebSocket bridge.
+- [`scripts/bci3-bridge.ts`](scripts/bci3-bridge.ts) — local WebSocket bridge with mutual authentication.
+- [`src/crypto/`](src/crypto/) — envelope, policy, and the only application code that encrypts or decrypts.
+- [`scripts/envelope-reference.mjs`](scripts/envelope-reference.mjs) — independent reader for vaults and backups.
 - [`docs/desktop-shell.md`](docs/desktop-shell.md) — desktop shell, SQLite and signing.
 
 ## 10. Roadmap

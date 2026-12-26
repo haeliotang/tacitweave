@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { breaths, regions, sensations, type BreathState, type SomaticRegion, type SomaticSensation } from './somatic'
 import { exportRelationshipTriggers, responses, summarizeRelationshipTriggers, type RelationshipInput, type RelationshipResponse, type RelationshipSummary, type RelationshipTrigger } from './relationship'
 import { buildRelationshipTrails, compareRelationshipContinuity, localizedRelationshipField, type RelationshipRevisitInput } from './relationship-continuity'
+import { useAsk, useExport } from './dialogs'
 import { useLanguage, type Language } from './i18n'
 import { RelationshipTopologyView } from './relationship-topology.jsx'
 
@@ -108,15 +109,10 @@ export function RelationshipJournal({ entries, onAdd, onRevisit, onRemove, onCle
     setRole(entry.role); setSituation(entry.situation); setCue(entry.cue); setRegion(entry.region); setSensation(entry.sensation); setIntensity(entry.intensity); setBreath(entry.breath); setResponse(entry.response)
     setNote(''); setRevisitSource(entry); setOpen(true)
   }
-  const exportAll = () => {
-    if (!entries.length) return
-    const blob = new Blob([exportRelationshipTriggers(entries)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'tacitweave-relationship-triggers.json'
-    link.click()
-    URL.revokeObjectURL(url)
+  const { ask, dialog } = useAsk()
+  const { save: saveFile, result } = useExport()
+  const clear = async () => {
+    if (await ask({ title: t('删除本机全部关系瞬间？此操作不可撤销。'), confirm: t('确认删除'), danger: true })) onClear()
   }
 
   return <section className="relationship-journal" aria-labelledby="relationship-title">
@@ -127,10 +123,12 @@ export function RelationshipJournal({ entries, onAdd, onRevisit, onRemove, onCle
       </div>
       <div className="actions">
         <button type="button" className="quiet" onClick={() => setOpen(value => !value)}>{open ? t('收起') : t('添加触发点')}</button>
-        {entries.length > 0 && <button type="button" className="quiet" onClick={exportAll}>{t('导出 JSON')}</button>}
-        {entries.length > 0 && <button type="button" className="quiet" onClick={() => { if (confirm(t('删除本机全部关系瞬间？此操作不可撤销。'))) onClear() }}>{t('全部删除')}</button>}
+        {entries.length > 0 && <button type="button" className="quiet" onClick={() => void saveFile('tacitweave-relationship-triggers.json', exportRelationshipTriggers(entries))}>{t('导出 JSON')}</button>}
+        {entries.length > 0 && <button type="button" className="quiet" onClick={() => void clear()}>{t('全部删除')}</button>}
       </div>
     </div>
+    {result}
+    {dialog}
 
     {open && <div className="relationship-form">
       <p className="step-note">{t('请不要写对方真实姓名；用角色或化名即可。全部只保存在本机。')}</p>

@@ -1,0 +1,150 @@
+<!--
+SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
+SPDX-License-Identifier: CC-BY-4.0
+-->
+# 验证报告
+
+日期：2026-12-27。基线：`9f9bc4f`。代码证据对应提交：`49aaccc`（分支 `security/crypto-agility-pqc`，未推送）；之后的提交只改文档。验证在该提交的干净克隆中进行，已跟踪的文件没有改动。
+
+## 1. 结论
+
+**PARTIALLY ESTABLISHED（部分建立）。**
+
+- 已建立：本地数据和备份的加密、密钥更换、算法更换、旧数据迁移与失败处理，在本机上有代码、测试和独立复验的证据。
+- 未建立：发布者的后量子身份（没有正式密钥）、Windows 与 Linux 的结果、GitHub 上的 CI、真实桌面应用中的升级。
+- 这是项目内部的自动化验证，不是第三方审计，不是 FIPS 认证，也不是密码学安全证明。
+
+## 2. Gate
+
+| Gate | 判定 | 依据与缺口 |
+| --- | --- | --- |
+| G0 资产审计与威胁模型 | VERIFIED | [审计](CRYPTO-AUDIT.md) 74 项、[威胁模型](THREAT-MODEL.md)、[清单](CRYPTO-INVENTORY.json) |
+| G1 原语、依赖、策略 | VERIFIED | 固定向量；Argon2id 与信封由 `node:crypto` 独立实现交叉验证；清单检查通过 |
+| G2 敏捷性与密钥生命周期 | VERIFIED | 用假想的新套件演练了停用、只解密和迁移；换口令时更换数据密钥，`vaultId` 不变 |
+| G3 后量子密钥建立与通信 | NOT APPLICABLE | 代码中没有密钥协商，设备桥使用预共享的 256 位 token，见[威胁模型](THREAT-MODEL.md)第 4、5 节。外部 TLS 不由本项目控制 |
+| G4 后量子身份认证与签名 | PARTIAL | Ed25519 与 ML-DSA-65 双签、SLH-DSA 恢复根的工具已测试；**没有正式密钥，尚未生效** |
+| G5 协议、数据、历史连续性 | PARTIAL | v0.1.5 固定向量与合成数据库可以迁移，未知格式原样保留；没有在真实桌面应用中演练升级 |
+| G6 对抗性验证 | VERIFIED | 篡改、截断、回滚、重放、逐语句故障、终止进程、并发和随机模型测试；多轮独立重放攻击。未模拟磁盘断电 |
+| G7 跨平台、跨语言、性能 | PARTIAL | 只在 macOS（Apple M1 Pro）上运行；WebView 性能未测 |
+| G8 供应链与持续门禁 | PARTIAL | 本机的扫描全部通过，CI 已写好；**从未在 GitHub 上运行**，仓库保护需所有者设置 |
+| G9 干净环境复现与最终审计 | PARTIAL | 干净克隆全部通过，但在同一台电脑上，用的是系统 Chrome 和已有的包缓存；没有构建桌面安装包 |
+
+## 3. 测试证据
+
+环境：macOS 27.3、Node 24.11.0（OpenSSL 3.5.4）、pnpm 10.32.1、rustc 1.94.0、Chrome 159。以下都在 `49aaccc` 的干净克隆中，用锁定的依赖运行。
+
+| 检查 | 结果 |
+| --- | --- |
+| 单元与集成测试（vitest） | 662 / 662，65 个文件 |
+| 桌面宿主（Rust） | 55 / 55 |
+| ops（Rust） | 11 / 11 |
+| 浏览器端到端（Playwright，模拟宿主） | 71 / 71 |
+| rustfmt（桌面宿主）、clippy（桌面宿主，警告视为错误）、前端构建、包预算 | 通过 |
+| 密码清单、JS 许可证、REUSE、SIL、LSM0（50 次重复） | 通过 |
+| gitleaks，本分支历史中的 239 个非合并提交（7 个合并提交未计入） | 未发现泄漏 |
+| `pnpm audit`（高危及以上）、`cargo deny`（两个工程） | 通过 |
+| 两个 Python 测试 | 通过 |
+| 前端构建两次 | 逐字节一致 |
+
+端到端测试在本机用临时配置换成系统 Chrome；CI 使用 Playwright 自带的 Chromium。
+
+有些原有测试的断言被修改，因为它们固定的正是有缺陷的旧行为（例如先删后写、重试时删除未核对的文件）。旧模块被替换后，有 40 个旧测试按名称不再存在，包括整个 `src/encrypted-store.test.ts` 和原来的宿主测试；逐个比对后，对应的行为都由新测试覆盖。唯一有意取消的行为是记录数量上限，因为它会丢弃记录。没有把测试标为跳过，也没有修改固定向量。
+
+### 独立复验
+
+每轮由没有编写该修复的代理进行，尽量先复现再判定。
+
+| 轮次 | 结果 | 新发现 |
+| --- | --- | --- |
+| 实现复审 | – | 23（高 3） |
+| 第一轮 | 22 修复，1 部分 | 14（中 2、低 12） |
+| 第二轮 | 13 修复，1 部分 | 6 |
+| 第三轮 | 7 修复 | 2（中 1、低 1） |
+| 最终审计 | – | 删除逻辑 5（高 1、中 2、低 2），文档 11（中 2、低 9） |
+| 第四轮 | 删除逻辑 4 修复、1 部分；文档 10 修复、1 部分 | 7（高 2、中 1、低 4） |
+| 第五轮 | 8 修复，1 部分 | 3（低） |
+| 第六轮（`49aaccc`） | 3 修复，1 部分（文档措辞） | 1（低，即该措辞），已改正 |
+
+第四轮的两个高级问题是上一次修复自身引入的：按编号而不是内容判断“记录已存在”，可能删除唯一副本；比较耗时随数据量平方增长。现在按完整内容比较。自动删除旧数据库是本次改动中反复出错最多的部分，以后修改时应特别谨慎。
+
+## 4. 性能
+
+2026-12-27 在 Apple M1 Pro（8 核、16 GiB）上用 Node 测量，提交 `175f0e0`；到 `49aaccc` 为止，`src`、`scripts` 和 JS 依赖没有变化。测量时系统负载为 13.6–16.3，空闲时应当更快。单位毫秒。
+
+| 操作 | 中位数 | 范围 |
+| --- | --- | --- |
+| Argon2id（64 MiB、3 轮） | 512 | 494–753 |
+| 新建保险库，10 kB / 1 MB / 10 MB | 551 / 665 / 1257 | 10 MB：1012–2812 |
+| 打开，10 kB / 1 MB / 10 MB | 492 / 699 / 792 | 10 MB：535–1619 |
+| 每次保存的加密，10 kB / 1 MB / 10 MB | 0.29 / 31 / 253 | – |
+| 设备桥一帧，1 个样本，封装 / 验证 | 0.028 / 0.028 | – |
+| 设备桥一帧，1000 个样本，封装 / 验证 | 0.22 / 0.21 | – |
+
+| 签名 | 公钥（字节） | 签名（字节） | 生成密钥 | 签名 | 验证 |
+| --- | --- | --- | --- | --- | --- |
+| Ed25519 | 44（SPKI） | 64 | 0.032 | 0.033 | 0.090 |
+| ML-DSA-65 | 1974（SPKI） | 3309 | 0.134 | 0.649 | 0.121 |
+| SLH-DSA-SHA2-128s | 50（SPKI） | 7856 | 29.6 | 225.9 | 0.226 |
+
+密文比明文大约三分之一（Base64）。10 MB 时进程内存峰值 547 MiB。
+
+## 5. 最终报告索引
+
+| 要求 | 位置 |
+| --- | --- |
+| 1 架构差异；2 算法移除、替换、保留；3 标准与版本 | [迁移报告](PQC-MIGRATION-REPORT.md)第 1–3 节 |
+| 4 密码依赖 | 下节，以及[清单](CRYPTO-INVENTORY.json) |
+| 5 修改的代码路径 | 下节 |
+| 6 密钥管理与信任模型 | [密钥生命周期](KEY-LIFECYCLE.md)、[架构](CRYPTO-ARCHITECTURE.md) |
+| 7 外部的传统密码边界；8 后量子机密性；9 后量子认证 | [迁移报告](PQC-MIGRATION-REPORT.md)第 4 节 |
+| 10 未实现的安全属性；14 剩余风险与阻塞 | [残余风险](RESIDUAL-RISKS.md) |
+| 11 性能；12 测试与 CI | 本文第 3、4 节 |
+| 13 威胁模型与声明边界 | [威胁模型](THREAT-MODEL.md)，本文第 1 节 |
+| 15 提交、工作树状态与验证命令 | 本文开头与第 7 节 |
+
+## 6. 依赖与代码路径
+
+**直接依赖**：`@noble/hashes` 2.5.1（Argon2id）；`ws` 8.23.4（设备桥，仅开发）；`sha2` 0.10.9（Rust）。其余由 WebCrypto 和 Node 的 OpenSSL 3.5.4 提供。间接的 Rust 依赖见清单。
+
+| 路径 | 内容 |
+| --- | --- |
+| `src/crypto/` | 策略、原语、信封、旧格式读取、桥认证 |
+| `src/local-store.ts`、`state-backend.ts`、`raw-state.ts` | 存储状态机、原始数据保留与恢复 |
+| `src/app-lock*`、`local-data-panel.tsx`、`storage-notices.tsx`、`secure-backup.ts` | 锁屏、备份、错误提示 |
+| `apps/desktop/src-tauri/src/` | 事务存储、旧数据库导入与核对、文件权限 |
+| `src/device-signal-source.ts`、`bci3-*`，及 `scripts/` 中的桥程序 | 设备桥协议 2 |
+| `scripts/release-signature.mjs`、`crypto-inventory.mjs`、`envelope-reference.mjs` | 发布签名、清单检查、独立解密 |
+| `scripts/make-updater-manifest.mjs`、`src/update-check.ts` | 更新包签名校验（自动更新未启用）、更新检查的响应校验 |
+| `src/evidence-manifest.ts`、`scripts/evidence-verify.ts` | 证据包哈希校验，拒绝符号链接 |
+| `src/genie/`、`rust/crates/tacitweave-ops/src/` | 外部地址与证据命令的输入检查 |
+| `apps/desktop/src-tauri/tauri.conf.json`、`deny.toml`、`.gitleaks.toml` | 收窄 CSP，依赖与泄漏扫描规则 |
+| `.github/workflows/` | 最小权限、固定 Action、扫描与平台矩阵 |
+
+## 7. 复现
+
+在新的克隆中运行：
+
+```bash
+pnpm install --frozen-lockfile
+pnpm test
+pnpm sil:test
+pnpm lsm0:precision --replicates 50 --bootstrap 50
+pnpm crypto:inventory
+pnpm build && pnpm check:symbolic-path
+pnpm e2e
+cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
+cargo clippy --locked --all-targets --manifest-path apps/desktop/src-tauri/Cargo.toml -- -D warnings
+cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+cargo test --locked --manifest-path rust/Cargo.toml
+(cd scripts && python3 test_wesad_adapter.py && python3 test_random_effects_verify.py)
+pnpm audit --audit-level high
+pnpm license:js && reuse lint
+cargo deny --locked --manifest-path rust/Cargo.toml check advisories bans sources licenses
+cargo deny --locked --manifest-path apps/desktop/src-tauri/Cargo.toml check advisories bans sources licenses
+gitleaks git --redact=100 --no-banner .
+node_modules/.bin/tsx scripts/crypto-benchmark.ts
+```
+
+`pnpm e2e` 需要先运行 `pnpm exec playwright install chromium`。两个 Python 测试不在 CI 中，需要 numpy。另需安装 Rust 1.94.0、`reuse`、`cargo-deny` 和 `gitleaks`。
+
+过程中的事故见[审计](CRYPTO-AUDIT.md)第 5 节。

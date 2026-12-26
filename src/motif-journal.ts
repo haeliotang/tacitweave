@@ -31,18 +31,9 @@ export interface MotifEntry {
   continuity?: ContinuityRef
 }
 
-export interface StorageLike {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-  removeItem(key: string): void
-}
-
-export const motifStorageKey = 'tacitweave.motifs.v1'
-export const motifCapacity = 1000
-const maxEntries = motifCapacity
-
-function normalizeName(name: string) {
-  return name.trim().slice(0, 60)
+/** Cutting at a UTF-16 unit can split a character, and the host rejects half of one. */
+export function trimText(value: string, max: number) {
+  return value.trim().slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
 }
 
 function isMotifSymbolic(value: unknown): value is MotifSymbolic {
@@ -78,21 +69,6 @@ export function isMotifEntry(value: unknown): value is MotifEntry {
     && (entry.continuity === undefined || isContinuityRef(entry.continuity))
 }
 
-export function loadMotifs(storage: StorageLike): MotifEntry[] {
-  try {
-    const raw = storage.getItem(motifStorageKey)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter(isMotifEntry).slice(0, maxEntries) : []
-  } catch {
-    return []
-  }
-}
-
-export function saveMotifs(storage: StorageLike, entries: MotifEntry[]) {
-  storage.setItem(motifStorageKey, JSON.stringify(entries.slice(0, maxEntries)))
-}
-
 export function createMotif(input: { name?: string; capture: SomaticCapture; signals?: MotifSignals; symbolic?: MotifSymbolic; continuity?: ContinuityRef; now?: string }): MotifEntry {
   if (!isSomaticCapture(input.capture)) throw new Error('capture is incomplete')
   if (input.signals && (!isSignalConsent(input.signals.consent) || (input.signals.voice && !isVoiceTrace(input.signals.voice)))) throw new Error('signals are incomplete')
@@ -102,30 +78,12 @@ export function createMotif(input: { name?: string; capture: SomaticCapture; sig
     version: 'motif-v1',
     id: crypto.randomUUID(),
     createdAt: input.now ?? new Date().toISOString(),
-    name: normalizeName(input.name ?? ''),
+    name: trimText(input.name ?? '', 60),
     capture: input.capture,
     ...(input.signals ? { signals: input.signals } : {}),
     ...(input.symbolic ? { symbolic: { format: input.symbolic.format, motifs: [...input.symbolic.motifs], figure: input.symbolic.figure } } : {}),
     ...(input.continuity ? { continuity: { ...input.continuity } } : {}),
   }
-}
-
-export function addMotif(storage: StorageLike, input: { name?: string; capture: SomaticCapture; signals?: MotifSignals; symbolic?: MotifSymbolic; now?: string }): MotifEntry[] {
-  const entry = createMotif(input)
-  const entries = [entry, ...loadMotifs(storage)].slice(0, maxEntries)
-  saveMotifs(storage, entries)
-  return entries
-}
-
-export function removeMotif(storage: StorageLike, id: string): MotifEntry[] {
-  const entries = loadMotifs(storage).filter(entry => entry.id !== id)
-  saveMotifs(storage, entries)
-  return entries
-}
-
-export function clearMotifs(storage: StorageLike): MotifEntry[] {
-  storage.removeItem(motifStorageKey)
-  return []
 }
 
 export function exportMotifs(entries: MotifEntry[]) {

@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Default rules plus the reviewed false positives below. Each entry names one
+# rule and exact commits or paths; do not add a whole directory of sources.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "localStorage key names, reviewed 2026-12-26"
+targetRules = ["generic-api-key"]
+condition = "AND"
+commits = [
+  "5265b28024bdebe76cea3144125d15e8b3419fd0",
+  "212f0015349724bb8c56c94a1c65e7ed456af271",
+  "86b1795e131582580044423dfb043b3397fd7f9c",
+]
+paths = ['''^src/(motif-journal|relationship)\.ts$''']
+
+[[allowlists]]
+description = "SHA-256 values of public speech model files, reviewed 2026-12-26"
+targetRules = ["generic-api-key"]
+condition = "AND"
+commits = ["f7c2ce073d05558f17161e7623ae5b911f5c9dcc"]
+paths = [
+  '''^scripts/inspect-phrases-independent-asr\.ts$''',
+  '''^artifacts/acceptance/M0/(independent-phrase|rendered-pause)-asr-v1/results\.json$''',
+]
+
+[[allowlists]]
+description = "Published test vectors: synthetic passphrases, recovery keys and salts"
+targetRules = ["generic-api-key"]
+paths = ['''^src/crypto/vectors/[a-z0-9.-]+\.json$''']

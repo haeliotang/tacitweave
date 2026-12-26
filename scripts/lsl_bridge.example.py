@@ -1,71 +1,56 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Minimal local LSL -> WebSocket bridge for the BCI-2 panel.
+"""Reference LSL -> JSONL adapter for scripts/bci3-bridge.ts.
 
-This is a reference example, not tested against hardware. It requires:
-  pip install pylsl websockets
+This is an example, not tested against hardware. It requires:
+    pip install pylsl
 
-Then run, for example:
-  python scripts/lsl_bridge.example.py --type EEG --kind heart_rate
+It opens no socket. Pipe stdout into the bridge, which authenticates the app:
+    python scripts/lsl_bridge.example.py --type HR --kind heart_rate \
+      | pnpm bci:bridge --rate 1 --origin unknown
 
-The browser only connects to ws://127.0.0.1:8765; it never talks to LSL
-directly and never uploads samples.
+Only derived samples may be sent. Mapping the first LSL channel to `--kind` is
+the operator's responsibility. Stop the stream with Ctrl-C.
 """
 import argparse
-import asyncio
 import json
+import sys
 import time
 
 from pylsl import StreamInlet, resolve_byprop
-import websockets
 
 
-async def stream(websocket, inlet, kind, source_id):
-    await websocket.send(json.dumps({
-        "type": "hello",
-        "sourceId": source_id,
-        "kinds": [kind],
-        "sampleRateHz": inlet.info().nominal_srate(),
-    }))
-    started = time.monotonic()
-    while True:
-        sample, _timestamp = inlet.pull_sample(timeout=0.1)
-        if sample is None:
-            await asyncio.sleep(0.01)
-            continue
-        await websocket.send(json.dumps({
-            "type": "samples",
-            "samples": [{
-                "kind": kind,
-                "value": float(sample[0]),
-                "tMs": int((time.monotonic() - started) * 1000),
-            }],
-        }))
-
-
-async def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--type", default="EEG")
-    parser.add_argument("--name", default=None)
-    parser.add_argument("--kind", default="heart_rate")
+    parser.add_argument("--type", default="HR", help="LSL stream type")
+    parser.add_argument("--kind", default="heart_rate", help="Tacitweave signal kind")
     parser.add_argument("--source-id", default="lsl-bridge")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
 
     streams = resolve_byprop("type", args.type, timeout=5.0)
     if not streams:
         raise SystemExit(f"no LSL stream of type {args.type!r}")
     inlet = StreamInlet(streams[0])
-
-    async def handler(websocket):
-        await stream(websocket, inlet, args.kind, args.source_id)
-
-    async with websockets.serve(handler, args.host, args.port):
-        print(f"bridge on ws://{args.host}:{args.port}; waiting for the browser")
-        await asyncio.Future()
+    print(f"LSL nominal rate: {inlet.info().nominal_srate()} Hz (pass it to the bridge as --rate)", file=sys.stderr)
+    started = time.monotonic()
+    try:
+        while True:
+            sample, _timestamp = inlet.pull_sample(timeout=1.0)
+            if sample is None:
+                continue
+            print(json.dumps({
+                "type": "samples",
+                "sourceId": args.source_id,
+                "samples": [{
+                    "kind": args.kind,
+                    "value": float(sample[0]),
+                    "tMs": int((time.monotonic() - started) * 1000),
+                }],
+            }), flush=True)
+    except KeyboardInterrupt:
+        print("LSL adapter stopped", file=sys.stderr)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()

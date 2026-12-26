@@ -18,9 +18,6 @@ export interface SymbolicSession {
   agency: SymbolicAgencyEvent[]
 }
 
-export const symbolicSessionStorageKey = 'tacitweave.symbolic-sessions.v1'
-export const symbolicSessionCapacity = 1000
-const maxSessions = symbolicSessionCapacity
 const actions = new Set(['approach', 'stay', 'resume', 'leave', 'reenter', 'extend', 'change'])
 
 export function isSymbolicSession(value: unknown): value is SymbolicSession {
@@ -61,31 +58,6 @@ export function createSymbolicSession(encounter: Encounter, now = new Date().toI
     leftEarly: format !== 'open' && agency.some(event => event.action === 'leave' && event.atSec < durationSec),
     agency,
   }
-}
-
-export interface SymbolicSessionStorageLike {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-  removeItem(key: string): void
-}
-
-export function loadSymbolicSessions(storage: SymbolicSessionStorageLike): SymbolicSession[] {
-  try {
-    const raw = storage.getItem(symbolicSessionStorageKey)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter(isSymbolicSession).slice(0, maxSessions) : []
-  } catch {
-    return []
-  }
-}
-
-export function saveSymbolicSessions(storage: SymbolicSessionStorageLike, sessions: SymbolicSession[]) {
-  storage.setItem(symbolicSessionStorageKey, JSON.stringify(sessions.slice(0, maxSessions)))
-}
-
-export function clearSymbolicSessions(storage: SymbolicSessionStorageLike) {
-  storage.removeItem(symbolicSessionStorageKey)
 }
 
 export function removeSymbolicSession(sessions: SymbolicSession[], id: string): SymbolicSession[] {
