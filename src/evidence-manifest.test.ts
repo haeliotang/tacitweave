@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { EVIDENCE_MANIFEST_VERSION, validateEvidenceManifest, verifyEvidenceManifest, type EvidenceManifest } from './evidence-manifest'
 
@@ -55,6 +56,36 @@ describe('evidence manifest', () => {
     expect(result.ok).toBe(false)
     expect(result.issues.some(issue => issue.code === 'size_mismatch' || issue.code === 'hash_mismatch')).toBe(true)
   })
+
+  it('rejects symbolic links, for a file and for a directory on the way to it', async () => {
+    const { root, manifest } = await fixture()
+    const outside = await mkdtemp(join(tmpdir(), 'evidence-outside-'))
+    dirs.push(outside)
+    await rename(join(root, 'report.md'), join(outside, 'report.md'))
+    await symlink(join(outside, 'report.md'), join(root, 'report.md'))
+    expect((await verifyEvidenceManifest(manifest, root)).issues).toMatchObject([{ code: 'symlink', path: 'report.md' }])
+    await symlink(outside, join(root, 'linked'))
+    const linked = { ...manifest, reports: [{ ...manifest.reports[0], path: 'linked/report.md' }] }
+    expect((await verifyEvidenceManifest(linked, root)).issues).toMatchObject([{ code: 'symlink' }])
+    await mkdir(join(root, 'nested'))
+    await writeFile(join(root, 'nested', 'report.md'), 'report\n')
+    expect((await verifyEvidenceManifest({ ...manifest, reports: [{ ...manifest.reports[0], path: 'nested/report.md' }] }, root)).ok).toBe(true)
+  })
+
+  it('compares the manifest with a pinned SHA-256 and does not claim more than it checked', async () => {
+    const { root, manifest } = await fixture()
+    const path = join(root, 'manifest.json')
+    const text = JSON.stringify(manifest)
+    await writeFile(path, text)
+    const run = (...extra: string[]) => spawnSync(process.execPath, [resolve('node_modules/tsx/dist/cli.mjs'), 'scripts/evidence-verify.ts', '--manifest', path, '--root', root, ...extra], { encoding: 'utf8' })
+    const plain = run()
+    expect(plain.status).toBe(0)
+    expect(plain.stdout).toMatch(/files match manifest/)
+    expect(plain.stdout).toMatch(/was not compared/)
+    expect(run('--expect-manifest-sha256', digest(text)).stdout).toMatch(/has the expected SHA-256/)
+    expect(run('--expect-manifest-sha256', digest('other')).status).toBe(1)
+    expect(run('--expect-manifest-sha256').status).toBe(2)
+  }, 30_000)
 
   it('requires explicit limitations and reject path traversal', async () => {
     const { manifest } = await fixture()

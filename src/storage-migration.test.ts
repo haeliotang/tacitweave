@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from 'vitest'
-import { migrateLegacyLocalStorage, storageMigrationMarker } from './storage-migration'
+import { migrateLegacyLocalStorage, rawOldWebState, readOldWebState, removeOldWebState, storageMigrationMarker } from './storage-migration'
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const values = new Map(Object.entries(initial))
@@ -29,5 +29,32 @@ describe('legacy localStorage migration', () => {
     storage.setItem('familiweave.lang', 'en')
     migrateLegacyLocalStorage(storage)
     expect(storage.getItem('tacitweave.lang')).toBeNull()
+  })
+
+  it('keeps a value that differs, and offers it for the user to keep', () => {
+    const storage = memoryStorage({ 'familiweave.motifs.v1': '[{"old":1}]', 'tacitweave.motifs.v1': '[]' })
+    migrateLegacyLocalStorage(storage)
+    expect(storage.getItem('tacitweave.motifs.v1')).toBe('[]')
+    expect(readOldWebState(storage).plain).toMatchObject({ motifs: [], quarantine: [{ collection: 'familiweave.motifs.v1', value: [{ old: 1 }] }] })
+  })
+
+  it('tries again when storage was full', () => {
+    const storage = memoryStorage({ 'familiweave.theme': 'dark' })
+    const full = { ...storage, setItem: () => { throw new Error('quota') } }
+    migrateLegacyLocalStorage(full)
+    expect(storage.getItem('familiweave.theme')).toBe('dark')
+    migrateLegacyLocalStorage(storage)
+    expect(storage.getItem('tacitweave.theme')).toBe('dark')
+  })
+})
+
+describe('old browser copies', () => {
+  it('reads, exports and removes them without touching settings', () => {
+    const storage = memoryStorage({ 'tacitweave.motifs.v1': '[]', 'tacitweave.encrypted-state.v1': 'cipher', 'tacitweave.app-lock.v1': '{}', 'tacitweave.theme': 'dark' })
+    expect(readOldWebState(storage)).toEqual({ plain: { motifs: [], relationships: [] }, encrypted: 'cipher' })
+    expect(rawOldWebState(storage)).toEqual({ 'tacitweave.motifs.v1': '[]', 'tacitweave.encrypted-state.v1': 'cipher', 'tacitweave.app-lock.v1': '{}' })
+    removeOldWebState(storage)
+    expect(storage.dump()).toEqual({ 'tacitweave.theme': 'dark' })
+    expect(readOldWebState(storage)).toEqual({ plain: null, encrypted: null })
   })
 })

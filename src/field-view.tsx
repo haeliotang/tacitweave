@@ -16,7 +16,7 @@ function localizedLabel(items: ReadonlyArray<{ value: string; label: string; lab
   return lang === 'en' ? item?.labelEn : item?.label
 }
 
-function FieldView({ motifs, relationships, selectedId, lens, range, layout, onChange, onSelect, onNew, onDemo, onRangeChange }: { motifs: MotifEntry[]; relationships: RelationshipTrigger[]; selectedId: string | null; lens: FieldLens; range: FieldRange; layout: FieldLayout; onChange: (layout: FieldLayout) => void; onSelect: (id: string) => void; onNew: () => void; onDemo: () => void; onRangeChange: (range: FieldRange) => void }) {
+function FieldView({ motifs, relationships, hiddenByRange, selectedId, lens, range, layout, onChange, onSelect, onNew, onDemo, onRangeChange }: { motifs: MotifEntry[]; relationships: RelationshipTrigger[]; hiddenByRange: boolean; selectedId: string | null; lens: FieldLens; range: FieldRange; layout: FieldLayout; onChange: (change: (layout: FieldLayout) => FieldLayout) => void; onSelect: (id: string) => void; onNew: () => void; /** Absent once there is any record. */ onDemo?: () => void; onRangeChange: (range: FieldRange) => void }) {
   const { lang, t } = useLanguage()
   const svgRef = useRef<SVGSVGElement | null>(null)
   const [zoom, setZoom] = useState(1)
@@ -57,7 +57,7 @@ function FieldView({ motifs, relationships, selectedId, lens, range, layout, onC
       if (linkSource === key) setLinkSource(null)
       else if (!linkSource) setLinkSource(key)
       else {
-        onChange(addFieldLink(layout, linkSource, key))
+        onChange(current => addFieldLink(current, linkSource, key))
         setLinkSource(null)
         setLinkMode(false)
       }
@@ -80,9 +80,7 @@ function FieldView({ motifs, relationships, selectedId, lens, range, layout, onC
   const endDrag = (event: ReactPointerEvent<SVGSVGElement>) => {
     if (!drag) return
     if (draft) {
-      let next = layout
-      for (const [key, position] of Object.entries(draft)) next = setFieldPosition(next, key, position)
-      onChange(next)
+      onChange(current => Object.entries(draft).reduce((next, [key, position]) => setFieldPosition(next, key, position), current))
     }
     setDrag(null)
     setDraft(null)
@@ -97,7 +95,7 @@ function FieldView({ motifs, relationships, selectedId, lens, range, layout, onC
 
   const resetLayout = () => {
     if (drag || linkMode) return
-    onChange(resetFieldPositions(layout))
+    onChange(resetFieldPositions)
   }
 
   return <div className={`field-view lens-${lens}`}>
@@ -106,7 +104,9 @@ function FieldView({ motifs, relationships, selectedId, lens, range, layout, onC
       <button className="primary-button" onClick={onNew}>{t('新建片段')}</button>
     </div>
     {motifs.length === 0 && relationships.length === 0
-      ? <div className="field-empty"><p>{t('场域还是空的。先从一个身体位置开始。')}</p><div className="field-empty-actions"><button className="primary-button" onClick={onNew}>{t('开始记录')}</button><button className="quiet-button" onClick={onDemo}>{t('载入示例场域')}</button></div></div>
+      ? hiddenByRange
+        ? <div className="field-empty"><p>{t('这个时间范围内没有记录。')}</p><div className="field-empty-actions"><button className="primary-button" onClick={() => onRangeChange('all')}>{t('显示全部时间')}</button></div></div>
+        : <div className="field-empty"><p>{t('场域还是空的。先从一个身体位置开始。')}</p><div className="field-empty-actions"><button className="primary-button" onClick={onNew}>{t('开始记录')}</button>{onDemo && <button className="quiet-button" onClick={onDemo}>{t('载入示例场域')}</button>}</div></div>
       : <>
         <div className="field-tools" role="toolbar" aria-label={t('场域工具')}>
           <select value={range} onChange={event => onRangeChange(event.target.value as FieldRange)} aria-label={t('时间范围')}>
@@ -135,7 +135,7 @@ function FieldView({ motifs, relationships, selectedId, lens, range, layout, onC
                 const from = nodeMap.get(link.from)
                 const to = nodeMap.get(link.to)
                 if (!from || !to) return null
-                return <line key={link.id} x1={from.x} y1={from.y} x2={to.x} y2={to.y} className="field-user-link" onClick={event => { event.stopPropagation(); onChange(removeFieldLink(layout, link.id)) }}><title>{t('点击删除连接')}</title></line>
+                return <line key={link.id} x1={from.x} y1={from.y} x2={to.x} y2={to.y} className="field-user-link" onClick={event => { event.stopPropagation(); onChange(current => removeFieldLink(current, link.id)) }}><title>{t('点击删除连接')}</title></line>
               })}
               <circle cx={center.x} cy={center.y} r="34" className="field-self" />
               <text x={center.x} y={center.y + 4} textAnchor="middle" className="field-self-label">{t('我')}</text>

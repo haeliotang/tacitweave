@@ -29,15 +29,6 @@ export interface RelationshipTrigger {
   continuity?: RelationshipContinuityRef
 }
 
-export interface RelationshipStorageLike {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-  removeItem(key: string): void
-}
-
-export const relationshipStorageKey = 'tacitweave.relationship-triggers.v1'
-const maxEntries = 100
-
 export const responses: Array<{ value: RelationshipResponse; label: string; labelEn: string }> = [
   { value: 'approach', label: '靠近', labelEn: 'Approach' },
   { value: 'freeze', label: '僵住', labelEn: 'Freeze' },
@@ -61,7 +52,8 @@ export function isRelationshipContinuityRef(value: unknown): value is Relationsh
 }
 
 function trim(value: string, max: number) {
-  return value.trim().slice(0, max)
+  // Cutting at a UTF-16 unit can split a character, and the host rejects half of one.
+  return value.trim().slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
 }
 
 export function isRelationshipTrigger(value: unknown): value is RelationshipTrigger {
@@ -77,21 +69,6 @@ export function isRelationshipTrigger(value: unknown): value is RelationshipTrig
     && breaths.some(item => item.value === entry.breath)
     && responses.some(item => item.value === entry.response)
     && (entry.continuity === undefined || isRelationshipContinuityRef(entry.continuity))
-}
-
-export function loadRelationshipTriggers(storage: RelationshipStorageLike): RelationshipTrigger[] {
-  try {
-    const raw = storage.getItem(relationshipStorageKey)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter(isRelationshipTrigger).slice(0, maxEntries) : []
-  } catch {
-    return []
-  }
-}
-
-export function saveRelationshipTriggers(storage: RelationshipStorageLike, entries: RelationshipTrigger[]) {
-  storage.setItem(relationshipStorageKey, JSON.stringify(entries.slice(0, maxEntries)))
 }
 
 export interface RelationshipInput {
@@ -124,24 +101,6 @@ export function createRelationshipTrigger(input: RelationshipInput): Relationshi
     response: input.response,
     ...(input.continuity ? { continuity: { ...input.continuity } } : {}),
   }
-}
-
-export function addRelationshipTrigger(storage: RelationshipStorageLike, input: RelationshipInput): RelationshipTrigger[] {
-  const entry = createRelationshipTrigger(input)
-  const entries = [entry, ...loadRelationshipTriggers(storage)].slice(0, maxEntries)
-  saveRelationshipTriggers(storage, entries)
-  return entries
-}
-
-export function removeRelationshipTrigger(storage: RelationshipStorageLike, id: string): RelationshipTrigger[] {
-  const entries = loadRelationshipTriggers(storage).filter(entry => entry.id !== id)
-  saveRelationshipTriggers(storage, entries)
-  return entries
-}
-
-export function clearRelationshipTriggers(storage: RelationshipStorageLike): RelationshipTrigger[] {
-  storage.removeItem(relationshipStorageKey)
-  return []
 }
 
 export function exportRelationshipTriggers(entries: RelationshipTrigger[]) {

@@ -93,34 +93,6 @@ export function isSignalSession(value: unknown): value is SignalSession {
     && (session.version === 'signal-session-v1' || (Boolean(session.summary.quality) && typeof session.summary.quality?.firstSampleMs === 'number' && typeof session.summary.quality?.lastSampleMs === 'number' && typeof session.summary.quality?.gapsOverOneSecond === 'number' && typeof session.summary.quality?.samplesPerSecond === 'number'))
 }
 
-export interface SignalSessionStorageLike {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-  removeItem(key: string): void
-}
-
-export const signalSessionStorageKey = 'tacitweave.signal-sessions.v1'
-const maxSessions = 100
-
-export function loadSignalSessions(storage: SignalSessionStorageLike): SignalSession[] {
-  try {
-    const raw = storage.getItem(signalSessionStorageKey)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter(isSignalSession).slice(0, maxSessions) : []
-  } catch {
-    return []
-  }
-}
-
-export function saveSignalSessions(storage: SignalSessionStorageLike, sessions: SignalSession[]) {
-  storage.setItem(signalSessionStorageKey, JSON.stringify(sessions.slice(0, maxSessions)))
-}
-
-export function clearSignalSessions(storage: SignalSessionStorageLike) {
-  storage.removeItem(signalSessionStorageKey)
-}
-
 export function removeSignalSession(sessions: SignalSession[], id: string): SignalSession[] {
   return sessions.filter(session => session.id !== id)
 }

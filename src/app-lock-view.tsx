@@ -1,101 +1,258 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
+import { watchIdle } from './app-lock'
+import { Dialog, ErrorLine, useAsk } from './dialogs'
+import { exportFile } from './export-file'
 import { useLanguage } from './i18n'
+import type { LocalStore, ProblemReason, Source, StoreState, VaultSetup } from './local-store'
+import { StoreError } from './store-error'
 
-export function LockScreen({ onUnlock, onForgot, blockedUntil }: { onUnlock: (pin: string) => Promise<boolean>; onForgot: () => void; blockedUntil: number }) {
+function PassphraseInput({ label, value, onChange, autoComplete, autoFocus, readOnly }: { label: string; value: string; onChange: (value: string) => void; autoComplete: string; autoFocus?: boolean; readOnly?: boolean }) {
+  const id = useId()
+  return <>
+    <label htmlFor={id}>{label}</label>
+    <input id={id} type="password" value={value} onChange={event => onChange(event.target.value)} autoComplete={autoComplete} autoFocus={autoFocus} readOnly={readOnly} />
+  </>
+}
+
+const DerivingNote = () => {
   const { t } = useLanguage()
-  const [pin, setPin] = useState('')
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [remaining, setRemaining] = useState(() => Math.max(0, blockedUntil - Date.now()))
+  return <p className="note" role="status">{t('正在从口令派生密钥（Argon2id），可能需要几秒。')}</p>
+}
 
+/** New passphrase, then the recovery key. Nothing is written until the last step succeeds. */
+function VaultSetupSteps({ store, askCurrent, submitLabel, onDone, onCancel }: { store: LocalStore; askCurrent: boolean; submitLabel: string; onDone: () => void; onCancel: () => void }) {
+  const { t } = useLanguage()
+  const [current, setCurrent] = useState('')
+  const [passphrase, setPassphrase] = useState('')
+  const [repeat, setRepeat] = useState('')
+  const [setup, setSetup] = useState<VaultSetup | null>(null)
+  const [saved, setSaved] = useState(false)
+  const [copied, setCopied] = useState<'yes' | 'failed' | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  useEffect(() => () => setup?.cancel(), [setup])
+
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true)
+    setError(null)
+    try { await work() } catch (cause) { setError(cause) } finally { setBusy(false) }
+  }
+  const prepare = (event: React.FormEvent) => {
+    event.preventDefault()
+    void run(async () => {
+      if (passphrase !== repeat) throw new StoreError('mismatch')
+      setSetup(await store.prepareVault(passphrase, current))
+      setCurrent(''); setPassphrase(''); setRepeat('')
+    })
+  }
+  const commit = (event: React.FormEvent) => {
+    event.preventDefault()
+    void run(async () => { await setup!.commit(); onDone() })
+  }
+
+  if (setup) return <form onSubmit={commit}>
+    <p>{t('这是恢复密钥。忘记口令时只能靠它打开数据。它只显示这一次，以前的恢复密钥随之失效。请离线保存，不要和这台电脑放在一起。')}</p>
+    <output className="recovery-key" aria-label={t('恢复密钥')}>{setup.recoveryKey}</output>
+    <button type="button" className="quiet" onClick={() => void navigator.clipboard.writeText(setup.recoveryKey).then(() => setCopied('yes'), () => setCopied('failed'))}>{t('复制恢复密钥')}</button>
+    {copied && <p className="note" role="status">{copied === 'yes' ? t('已复制。保存后请清空剪贴板。') : t('无法复制，请手动抄写。')}</p>}
+    <label className="dialog-check"><input type="checkbox" checked={saved} onChange={event => setSaved(event.target.checked)} /> {t('我已经保存恢复密钥')}</label>
+    <ErrorLine error={error} />
+    <div className="dialog-actions">
+      <button type="button" className="quiet" disabled={busy} onClick={onCancel}>{t('取消')}</button>
+      <button type="submit" className="primary-button" disabled={busy || !saved}>{busy ? t('正在写入…') : submitLabel}</button>
+    </div>
+  </form>
+
+  return <form onSubmit={prepare}>
+    {askCurrent && <PassphraseInput label={t('当前口令')} value={current} onChange={setCurrent} autoComplete="current-password" readOnly={busy} />}
+    <PassphraseInput label={t('新口令（至少 8 个字符；纯数字至少 12 位）')} value={passphrase} onChange={setPassphrase} autoComplete="new-password" autoFocus={!askCurrent} readOnly={busy} />
+    <PassphraseInput label={t('再次输入新口令')} value={repeat} onChange={setRepeat} autoComplete="new-password" readOnly={busy} />
+    <p className="note">{t('如果有人复制了数据文件，保护强度取决于这个口令。建议使用几个不相关的词。')}</p>
+    <ErrorLine error={error} />
+    {busy && <DerivingNote />}
+    <div className="dialog-actions">
+      <button type="button" className="quiet" disabled={busy} onClick={onCancel}>{t('取消')}</button>
+      <button type="submit" className="primary-button" disabled={busy || (askCurrent && !current) || !passphrase || !repeat}>{busy ? t('处理中…') : t('下一步')}</button>
+    </div>
+  </form>
+}
+
+function useRemaining(store: LocalStore, attempt: unknown) {
+  const [remaining, setRemaining] = useState(() => store.limiter.remainingMs())
   useEffect(() => {
-    if (blockedUntil <= Date.now()) { setRemaining(0); return }
-    setRemaining(blockedUntil - Date.now())
-    const timer = window.setInterval(() => setRemaining(Math.max(0, blockedUntil - Date.now())), 1000)
+    const update = () => setRemaining(store.limiter.remainingMs())
+    update()
+    const timer = window.setInterval(update, 500)
     return () => window.clearInterval(timer)
-  }, [blockedUntil])
+  }, [store, attempt])
+  return remaining
+}
+
+/** Actions that stay possible while the records cannot be opened. */
+function RawActions({ store, onClear }: { store: LocalStore; onClear: () => void }) {
+  const { t } = useLanguage()
+  const { ask, dialog } = useAsk()
+  const [status, setStatus] = useState('')
+  const [error, setError] = useState<unknown>(null)
+  const exportRaw = async () => {
+    setError(null)
+    try {
+      const path = await exportFile('tacitweave-raw-state.json', await store.exportRaw())
+      setStatus(path ? `${t('已导出到')} ${path}` : t('已开始下载。'))
+    } catch (cause) { setError(cause) }
+  }
+  const clear = async () => {
+    if (await ask({ title: t('删除本机全部数据？此操作不可撤销。'), body: <p>{t('没有口令和恢复密钥时，已删除的数据无法恢复。建议先导出原始数据。')}</p>, confirm: t('确认删除'), danger: true })) onClear()
+  }
+  return <>
+    <button className="quiet-button wide" type="button" onClick={() => void exportRaw()}>{t('导出原始数据（不解密）')}</button>
+    <button className="quiet-button wide" type="button" onClick={() => void clear()}>{t('删除全部本机数据')}</button>
+    {status && <p className="note" role="status">{status}</p>}
+    <ErrorLine error={error} />
+    {dialog}
+  </>
+}
+
+export function LockScreen({ store, state, autoLockMs, onClear }: { store: LocalStore; state: Extract<StoreState, { kind: 'locked' }>; autoLockMs: number; onClear: () => void }) {
+  const { t } = useLanguage()
+  const [kind, setKind] = useState<'passphrase' | 'recovery'>('passphrase')
+  const [value, setValue] = useState('')
+  const [error, setError] = useState<unknown>(null)
+  const [busy, setBusy] = useState(false)
+  const [step, setStep] = useState<'unlock' | 'new-passphrase'>('unlock')
+  const remaining = useRemaining(store, error)
+  const legacy = state.form === 'legacy'
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!pin || busy || remaining > 0) return
+    if (!value || busy || remaining > 0) return
     setBusy(true)
-    setError('')
-    const ok = await onUnlock(pin)
+    setError(null)
+    try {
+      if (await store.unlock({ kind, value }) === 'new-passphrase') setStep('new-passphrase')
+    } catch (cause) { setError(cause) }
+    setValue('')
     setBusy(false)
-    if (!ok) setError(t('PIN 不正确'))
   }
-  return <div className="lock-overlay" role="dialog" aria-modal="true" aria-label={t('应用锁')}>
+  const cancelSetup = () => { void store.lock(); setStep('unlock') }
+  // From here on the records are decrypted in memory, so the idle limit applies.
+  useEffect(() => {
+    if (step === 'new-passphrase') return watchIdle(autoLockMs, () => { void store.lock(); setStep('unlock') })
+  }, [autoLockMs, step, store])
+
+  return <main className="lock-overlay" aria-label={t('应用锁')}>
     <div className="lock-card">
       <p className="eyebrow">{t('本机隐私')}</p>
-      <h1>{t('应用已锁定')}</h1>
-      <p className="muted">{t('输入 PIN 继续。PIN 用于解密本机快照；应用锁不是系统锁屏。')}</p>
-      <form onSubmit={submit}>
-        <label htmlFor="app-lock-pin">{t('PIN')}</label>
-        <input id="app-lock-pin" type="password" inputMode="numeric" autoComplete="current-password" value={pin} onChange={event => setPin(event.target.value)} autoFocus />
-        {remaining > 0 && <p className="error-inline" role="alert">{t('尝试次数过多，请稍后再试')} · {Math.ceil(remaining / 1000)}s</p>}
-        {error && <p className="error-inline" role="alert">{error}</p>}
-        <button className="primary-button wide" disabled={busy || !pin || remaining > 0} type="submit">{busy ? t('解锁中…') : t('解锁')}</button>
-      </form>
-      <button className="quiet-button wide" type="button" onClick={onForgot}>{t('忘记 PIN：删除本机数据并重置锁')}</button>
-      <p className="context-privacy">{t('PIN 只在本机校验；没有找回服务。')}</p>
+      <h1>{step === 'unlock' ? t('应用已锁定') : t('设置新口令')}</h1>
+      {state.unsaved && <p className="error-inline" role="alert">{t('有修改没能写入存储，现在加密保留在内存中。解锁后会再次保存；关闭应用会丢失这些修改。')}</p>}
+      {state.missed && <p className="error-inline" role="alert">{t('锁定后到达的一条记录没有保存。')}</p>}
+      {step === 'new-passphrase'
+        ? <>
+          <p className="muted">{legacy ? t('旧版 PIN 已通过。4 位 PIN 不能保护被复制的文件，请设置新口令。完成前旧数据保持不变。') : t('恢复密钥已通过。请设置新口令；完成前数据保持不变。')}</p>
+          <VaultSetupSteps store={store} askCurrent={false} submitLabel={t('启用新口令并打开')} onDone={() => {}} onCancel={cancelSetup} />
+        </>
+        : <>
+          <p className="muted">{legacy ? t('这份数据由旧版本加密。输入原来的 PIN；通过后需要设置新口令。') : t('输入解锁口令。它用来解密本机数据；应用锁不是系统锁屏。')}</p>
+          <form onSubmit={submit}>
+            {kind === 'passphrase'
+              ? <PassphraseInput key="passphrase" label={legacy ? t('原来的 PIN') : t('解锁口令')} value={value} onChange={setValue} autoComplete="current-password" autoFocus readOnly={busy} />
+              : <PassphraseInput key="recovery" label={t('恢复密钥')} value={value} onChange={setValue} autoComplete="off" autoFocus readOnly={busy} />}
+            {remaining > 0 && <p className="error-inline" role="alert">{t('尝试次数过多，请稍后再试')} · {Math.ceil(remaining / 1000)}s</p>}
+            {remaining === 0 && <ErrorLine error={error} />}
+            {Boolean(error) && legacy && remaining === 0 && <p className="note">{t('旧格式无法区分 PIN 错误和数据损坏。')}</p>}
+            {busy && <DerivingNote />}
+            <button className="primary-button wide" disabled={busy || !value || remaining > 0} type="submit">{busy ? t('解锁中…') : t('解锁')}</button>
+          </form>
+          {!legacy && <button className="quiet-button wide" type="button" disabled={busy} onClick={() => { setKind(kind === 'recovery' ? 'passphrase' : 'recovery'); setValue(''); setError(null) }}>{kind === 'recovery' ? t('改用解锁口令') : t('忘记口令？使用恢复密钥')}</button>}
+          <RawActions store={store} onClear={onClear} />
+          <p className="context-privacy">{t('口令只在本机使用，没有找回服务。口令和恢复密钥都丢失时，数据无法恢复。重试等待只能阻挡在这台电脑上猜口令的人。')}</p>
+        </>}
     </div>
-  </div>
+  </main>
 }
 
-export function AppLockSettings({ enabled, autoLockMs, onAutoLockChange, onEnable, onDisable, onLock }: { enabled: boolean; autoLockMs: number; onAutoLockChange: (value: number) => void; onEnable: (pin: string) => Promise<void>; onDisable: (pin: string) => Promise<boolean>; onLock: () => void }) {
+const problemTitles: Record<ProblemReason, string> = {
+  unsupported: '这个版本不能打开数据',
+  corrupt: '数据已损坏',
+  'host-error': '无法读取存储',
+  conflict: '发现两份不同的数据',
+}
+const problemTexts: Record<ProblemReason, string> = {
+  unsupported: '数据由较新或未知的版本写入。请更新应用，或换回写入它的版本。',
+  corrupt: '存储的内容不完整或被改动过。',
+  'host-error': '存储没有响应或拒绝访问。数据可能完好，请重试。',
+  conflict: '应用不会替你选择，也不会合并。请先导出原始数据，再选择保留哪一份。',
+}
+
+export function ProblemScreen({ store, state, onClear }: { store: LocalStore; state: Extract<StoreState, { kind: 'problem' }>; onClear: () => void }) {
   const { t } = useLanguage()
-  const [pin, setPin] = useState('')
-  const [confirmPin, setConfirmPin] = useState('')
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const enable = async (event: React.FormEvent) => {
-    event.preventDefault()
-    setError('')
-    if (pin.length < 4) { setError(t('PIN 至少 4 位')); return }
-    if (pin !== confirmPin) { setError(t('两次 PIN 不一致')); return }
-    setBusy(true)
-    try { await onEnable(pin); setPin(''); setConfirmPin('') } catch (cause) { setError(cause instanceof Error ? cause.message : t('无法开启应用锁')) } finally { setBusy(false) }
+  const { ask, dialog } = useAsk()
+  const name = (source: Source) => `${t(source.place === 'main' ? '当前存储' : '浏览器里的旧副本')} · ${source.form === 'plain' ? `${t('未加密')} · ${source.count ?? '?'} ${t('条记录')}` : t('已加密')}`
+  const keep = async (source: Source) => {
+    if (await ask({ title: t('保留这一份？'), body: <><p>{name(source)}</p><p>{t('打开并确认写入后，另一份会被删除。')}</p></>, confirm: t('保留这一份'), danger: true })) await store.keepSource(source)
   }
-  const disable = async (event: React.FormEvent) => {
-    event.preventDefault()
-    setError('')
-    setBusy(true)
-    try {
-      if (!await onDisable(pin)) setError(t('PIN 不正确'))
-      else setPin('')
-    } finally { setBusy(false) }
+  return <main className="lock-overlay" aria-label={t('存储问题')}>
+    <div className="lock-card">
+      <p className="eyebrow">{t('本机数据')}</p>
+      <h1>{t(problemTitles[state.reason])}</h1>
+      <p className="muted">{t(problemTexts[state.reason])} {t('在你选择之前，应用不会写入任何内容。')}</p>
+      {state.error && <p className="note"><code>{state.error.message}</code></p>}
+      {state.sources.map(source => <button key={`${source.place}-${source.form}`} type="button" className="quiet-button wide" onClick={() => void keep(source)}>{t('保留')}：{name(source)}</button>)}
+      <button className="primary-button wide" type="button" onClick={() => void store.load()}>{t('重新读取')}</button>
+      <RawActions store={store} onClear={onClear} />
+      {dialog}
+    </div>
+  </main>
+}
+
+export function AppLockSettings({ store, enabled, autoLockMs, onAutoLockChange }: { store: LocalStore; enabled: boolean; autoLockMs: number; onAutoLockChange: (value: number) => void }) {
+  const { t } = useLanguage()
+  const { ask, dialog } = useAsk()
+  const [setupOpen, setSetupOpen] = useState(false)
+  const [status, setStatus] = useState('')
+  const disable = async () => {
+    const done = await ask({
+      title: t('关闭应用锁'),
+      body: <p>{t('关闭后，全部记录会以未加密的形式保存在本机。')}</p>,
+      fields: [{ name: 'passphrase', label: t('当前口令'), password: true, autoComplete: 'current-password' }],
+      confirm: t('关闭应用锁'),
+      busy: t('处理中…'),
+      danger: true,
+      run: values => store.disableVault(values.passphrase),
+    })
+    if (done) setStatus(t('应用锁已关闭，数据现在未加密。'))
   }
-  if (enabled) return <section className="paper-card app-lock-panel">
-    <p className="card-label">{t('应用锁')}</p>
-    <p>{t('已开启。本机快照以 AES-GCM 加密保存；PIN 只在本机校验。')}</p>
-    <label className="app-lock-auto">{t('无操作自动锁定')}
-      <select value={autoLockMs} onChange={event => onAutoLockChange(Number(event.target.value))}>
-        <option value={60_000}>{t('1 分钟')}</option>
-        <option value={300_000}>{t('5 分钟')}</option>
-        <option value={900_000}>{t('15 分钟')}</option>
-        <option value={0}>{t('不自动锁定')}</option>
-      </select>
-    </label>
-    <div className="actions"><button type="button" className="quiet" onClick={onLock}>{t('立即锁定')}</button></div>
-    <form onSubmit={disable} className="app-lock-form">
-      <label htmlFor="disable-lock-pin">{t('输入 PIN 关闭应用锁')}</label>
-      <input id="disable-lock-pin" type="password" inputMode="numeric" value={pin} onChange={event => setPin(event.target.value)} autoComplete="off" />
-      <button type="submit" className="quiet" disabled={busy || !pin}>{t('关闭应用锁')}</button>
-    </form>
-    {error && <p className="error-inline" role="alert">{error}</p>}
-  </section>
   return <section className="paper-card app-lock-panel">
     <p className="card-label">{t('应用锁')}</p>
-    <p>{t('设置一个本机 PIN。快照会加密保存；它不是系统锁屏，忘记 PIN 只能删除数据重置。')}</p>
-    <form onSubmit={enable} className="app-lock-form">
-      <label htmlFor="enable-lock-pin">{t('PIN（至少 4 位）')}</label>
-      <input id="enable-lock-pin" type="password" inputMode="numeric" value={pin} onChange={event => setPin(event.target.value)} autoComplete="new-password" />
-      <label htmlFor="confirm-lock-pin">{t('再次输入 PIN')}</label>
-      <input id="confirm-lock-pin" type="password" inputMode="numeric" value={confirmPin} onChange={event => setConfirmPin(event.target.value)} autoComplete="new-password" />
-      <button type="submit" className="quiet" disabled={busy || !pin || !confirmPin}>{t('开启应用锁')}</button>
-    </form>
-    {error && <p className="error-inline" role="alert">{error}</p>}
+    {enabled
+      ? <>
+        <p>{t('已开启。本机数据以 AES-256-GCM 加密保存，密钥由口令经 Argon2id 派生。如果有人复制了数据文件，保护强度取决于口令；导出的明文文件不受保护。')}</p>
+        <label className="app-lock-auto">{t('无操作自动锁定')}
+          <select value={autoLockMs} onChange={event => onAutoLockChange(Number(event.target.value))}>
+            {![60_000, 300_000, 900_000, 0].includes(autoLockMs) && <option value={autoLockMs}>{Math.round(autoLockMs / 1000)} s</option>}
+            <option value={60_000}>{t('1 分钟')}</option>
+            <option value={300_000}>{t('5 分钟')}</option>
+            <option value={900_000}>{t('15 分钟')}</option>
+            <option value={0}>{t('不自动锁定')}</option>
+          </select>
+        </label>
+        <div className="actions">
+          <button type="button" className="quiet" onClick={() => void store.lock()}>{t('立即锁定')}</button>
+          <button type="button" className="quiet" onClick={() => { setStatus(''); setSetupOpen(true) }}>{t('更换口令')}</button>
+          <button type="button" className="quiet" onClick={() => void disable()}>{t('关闭应用锁')}</button>
+        </div>
+        <p className="note">{t('更换口令会换掉数据密钥和恢复密钥。已经被复制走的旧文件仍可用旧口令打开。')}</p>
+      </>
+      : <>
+        <p>{t('用口令加密本机数据，并在离开时锁定。它不是系统锁屏。口令和恢复密钥都丢失时，数据无法恢复。')}</p>
+        <div className="actions"><button type="button" className="quiet" onClick={() => { setStatus(''); setSetupOpen(true) }}>{t('开启应用锁')}</button></div>
+      </>}
+    {status && <p className="note" role="status">{status}</p>}
+    {setupOpen && <Dialog title={enabled ? t('更换口令') : t('开启应用锁')} onCancel={() => setSetupOpen(false)}>
+      <VaultSetupSteps store={store} askCurrent={enabled} submitLabel={enabled ? t('更换口令') : t('开启并锁定')} onCancel={() => setSetupOpen(false)} onDone={() => { setSetupOpen(false); setStatus(t('口令已更换。')) }} />
+    </Dialog>}
+    {dialog}
   </section>
 }

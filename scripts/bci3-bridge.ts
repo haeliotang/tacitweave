@@ -1,144 +1,185 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { createServer } from 'node:http'
+import { closeSync, fstatSync, openSync, readFileSync } from 'node:fs'
+import { createServer, type IncomingMessage } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { createInterface } from 'node:readline'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { WebSocketServer, type WebSocket } from 'ws'
+import { bridgeDefaults, bridgeLimits, bridgeUrl, isBridgeInput, parseBridgeHello, signalKinds } from '../src/bci3-packet'
+import { bridgeProtocol, createBridgeNonce, createBridgeToken, deriveBridgeSession, parseBridgeToken, proofMatches, readMessage, sealFrame } from '../src/crypto/bridge-auth'
+
+const tokenVariable = 'TACITWEAVE_BRIDGE_TOKEN'
+const handshakeTimeoutMs = 5000
+const maxConnections = 8
+const maxUnauthenticated = 4
+const maxBacklogChars = 4 * 1024 * 1024
+
+function fail(message: string): never {
+  console.error(`bci3-bridge: ${message}`)
+  process.exit(1)
+}
 
 const args = process.argv.slice(2)
 const valueAfter = (flag: string) => {
   const index = args.indexOf(flag)
   return index >= 0 ? args[index + 1] : undefined
 }
-const port = Number(valueAfter('--port') ?? 8765)
-const token = valueAfter('--token') ?? randomBytes(18).toString('base64url')
-const sampleRateHz = Number(valueAfter('--rate') ?? 1)
-const origin = valueAfter('--origin') ?? 'unknown'
-const devicePseudonym = valueAfter('--device-pseudonym')
-const adapterVersion = valueAfter('--adapter-version')
-const streamId = valueAfter('--stream-id')
-if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('invalid --port')
-if (!Number.isFinite(sampleRateHz) || sampleRateHz <= 0) throw new Error('invalid --rate')
-if (!['simulated', 'hardware', 'unknown'].includes(origin)) throw new Error('invalid --origin')
+if (args.some(arg => arg === '--token' || arg.startsWith('--token='))) {
+  fail(`--token is not accepted: other users can read process arguments. Omit it for a random token, or use --token-file or ${tokenVariable}.`)
+}
+const requestedPort = Number(valueAfter('--port') ?? bridgeDefaults.port)
+if (!Number.isInteger(requestedPort) || (requestedPort !== 0 && requestedPort < 1024) || requestedPort > 65535) fail('invalid --port (0 picks a free port)')
+const hello = parseBridgeHello({
+  type: 'hello',
+  origin: valueAfter('--origin') ?? 'unknown',
+  sampleRateHz: Number(valueAfter('--rate') ?? 1),
+  devicePseudonym: valueAfter('--device-pseudonym'),
+  adapterVersion: valueAfter('--adapter-version'),
+  streamId: valueAfter('--stream-id'),
+}) ?? fail('invalid --rate, --origin, --device-pseudonym, --adapter-version or --stream-id')
 
-function tokenMatches(expected: string, received: unknown) {
-  if (typeof received !== 'string') return false
-  const left = Buffer.from(expected)
-  const right = Buffer.from(received)
-  return left.length === right.length && timingSafeEqual(left, right)
+/** Checks the opened file, not the path, so it cannot be swapped in between. */
+function readTokenFile(path: string): string {
+  const file = openSync(path, 'r')
+  try {
+    const stat = fstatSync(file)
+    if (!stat.isFile() || stat.size > 1024) fail('--token-file must be a small regular file')
+    // Windows reports no usable mode bits; the file's ACL is the operator's responsibility there.
+    if (process.platform !== 'win32' && ((stat.mode & 0o077) !== 0 || stat.uid !== process.getuid!())) fail('--token-file must belong to you and be readable by you only (chmod 600)')
+    return readFileSync(file, 'utf8').trim()
+  } finally { closeSync(file) }
 }
 
-const signalKinds = new Set(['heart_rate', 'eda', 'breath_phase', 'voice_energy', 'body_event', 'imagery_event', 'relationship_event'])
-const stats = { received: 0, forwarded: 0, rejected: 0, lastSampleAt: null as string | null }
+function loadToken(): { bytes: Uint8Array; generated?: string } {
+  const fromEnvironment = process.env[tokenVariable]
+  delete process.env[tokenVariable]
+  const configured = [fromEnvironment, args.includes('--token-file') ? readTokenFile(valueAfter('--token-file') ?? '') : undefined].filter(text => text !== undefined)
+  if (configured.length > 1) fail(`use either --token-file or ${tokenVariable}, not both`)
+  const generated = configured.length ? undefined : createBridgeToken()
+  try { return { bytes: parseBridgeToken(configured[0] ?? generated!), generated } } catch { fail('the token must be 32 random bytes in unpadded base64url (43 characters)') }
+}
+
+let token: ReturnType<typeof loadToken>
+try { token = loadToken() } catch (error) { fail(`cannot read --token-file: ${(error as NodeJS.ErrnoException).code ?? 'error'}`) }
+
+let port = requestedPort
 
 function allowedOrigin(origin: string | undefined) {
-  if (!origin) return true
+  // Non-browser clients send no Origin; they still have to prove the token.
+  if (origin === undefined) return true
   if (origin === 'tauri://localhost' || origin === 'http://tauri.localhost') return true
   try {
     const url = new URL(origin)
-    return ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+    return ['http:', 'https:'].includes(url.protocol) && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
   } catch {
     return false
   }
 }
 
-const server = createServer((request, response) => {
-  if (request.url === '/health') {
-    response.writeHead(200, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ ok: true, bridge: 'bci-3', clients: wss.clients.size, ...stats }))
-    return
-  }
-  response.writeHead(404, { 'content-type': 'text/plain' })
-  response.end('Tacitweave BCI-3 local bridge\n')
+/** A rebound DNS name still sends its own name as Host. */
+const allowedHost = (request: IncomingMessage) => request.headers.host === `127.0.0.1:${port}` || request.headers.host === `localhost:${port}`
+
+const server = createServer({ headersTimeout: handshakeTimeoutMs, requestTimeout: handshakeTimeoutMs }, (request, response) => {
+  const status = !allowedHost(request) ? 403 : request.url === '/health' ? 200 : 404
+  response.writeHead(status, { 'content-type': 'application/json' })
+  response.end(JSON.stringify({ ok: status === 200 }))
 })
-const wss = new WebSocketServer({ server, path: '/bci', maxPayload: 256 * 1024 })
-const authenticated = new Set<WebSocket>()
+server.maxConnections = 32
+const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 })
+const unauthenticated = new Set<WebSocket>()
 
-function send(socket: WebSocket, packet: unknown) {
-  if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(packet))
-}
+interface Client { socket: WebSocket; frameKey: Uint8Array; seq: number; queuedChars: number; tail: Promise<void> }
+let active: Client | null = null
 
-function broadcast(packet: unknown) {
-  for (const socket of authenticated) send(socket, packet)
-}
-
-wss.on('connection', (socket, request) => {
-  if (!allowedOrigin(request.headers.origin)) {
-    socket.close(1008, 'origin_not_allowed')
-    return
+server.on('upgrade', (request, socket, head) => {
+  socket.on('error', () => socket.destroy())
+  const refuse = (status: string) => {
+    socket.once('finish', () => socket.destroy())
+    socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
   }
-  const timeout = setTimeout(() => {
-    send(socket, { type: 'error', message: 'bridge_hello_timeout' })
-    socket.close(1008, 'hello_timeout')
-  }, 5000)
-  socket.on('message', raw => {
-    let packet: { type?: string; token?: string; client?: string } | null = null
-    try { packet = JSON.parse(String(raw)) } catch { packet = null }
-    if (!packet || packet.type !== 'hello') {
-      if (!authenticated.has(socket)) send(socket, { type: 'error', message: 'bridge_hello_required' })
-      return
-    }
-    if (!tokenMatches(token, packet.token) || packet.client !== 'tacitweave') {
-      send(socket, { type: 'error', message: 'bridge_auth_failed' })
-      socket.close(1008, 'auth_failed')
-      return
-    }
+  if (!allowedHost(request) || !allowedOrigin(request.headers.origin)) return refuse('403 Forbidden')
+  if (request.url !== bridgeDefaults.path) return refuse('404 Not Found')
+  if (wss.clients.size >= maxConnections || unauthenticated.size >= maxUnauthenticated) return refuse('503 Service Unavailable')
+  wss.handleUpgrade(request, socket, head, authenticate)
+})
+
+function authenticate(socket: WebSocket) {
+  socket.on('error', () => socket.terminate())
+  unauthenticated.add(socket)
+  const timeout = setTimeout(() => socket.close(1002, 'handshake_timeout'), handshakeTimeoutMs)
+  socket.on('close', () => {
     clearTimeout(timeout)
-    authenticated.add(socket)
-    send(socket, {
-      type: 'hello',
-      sourceId: 'bci-3-bridge',
-      origin,
-      ...(devicePseudonym ? { devicePseudonym } : {}),
-      ...(adapterVersion ? { adapterVersion } : {}),
-      ...(streamId ? { streamId } : {}),
-      kinds: [...signalKinds],
-      sampleRateHz,
-    })
+    unauthenticated.delete(socket)
+    if (active?.socket === socket) active = null
   })
-  socket.on('close', () => { clearTimeout(timeout); authenticated.delete(socket) })
-  socket.on('error', () => { clearTimeout(timeout); authenticated.delete(socket) })
-})
 
-server.listen(port, '127.0.0.1', () => {
-  console.log(`Tacitweave BCI-3 local bridge listening on ws://127.0.0.1:${port}/bci`)
-  console.log(`Token: ${token}`)
-  console.log('Health: http://127.0.0.1:' + port + '/health')
-  console.log(`Declared origin: ${origin} (use --origin hardware only for a verified adapter).`)
-  console.log('Pipe JSONL sample/samples packets via stdin; no raw samples are stored by this process.')
-console.log(`Declared source rate: ${sampleRateHz} Hz (override with --rate).`)
-})
-
-const input = createInterface({ input: process.stdin, crlfDelay: Infinity })
-input.on('line', line => {
-  if (!line.trim()) return
-  try {
-    const packet = JSON.parse(line) as { type?: string; sourceId?: string; kind?: string; samples?: Array<{ kind?: string; value?: number; tMs?: number }>; value?: number; tMs?: number }
-    stats.received += 1
-    if (packet.type !== 'sample' && packet.type !== 'samples') {
-      stats.rejected += 1
-      console.error('Ignoring packet: expected type sample or samples')
+  let session: Awaited<ReturnType<typeof deriveBridgeSession>> | null = null
+  let busy = false
+  const step = async (raw: string) => {
+    if (!session) {
+      const { protocol, nonce } = readMessage(raw, 'client-hello', { protocol: 'string', nonce: 'string' })
+      if (protocol !== bridgeProtocol) throw new Error('unsupported_protocol')
+      const bridgeNonce = createBridgeNonce()
+      session = await deriveBridgeSession(token.bytes, nonce, bridgeNonce, { port, path: bridgeDefaults.path })
+      socket.send(JSON.stringify({ type: 'bridge-proof', protocol: bridgeProtocol, nonce: bridgeNonce, proof: session.bridgeProof }))
       return
     }
-    const samples = packet.type === 'sample' ? [packet] : (packet.samples ?? [])
-    if (!samples.length || samples.some(sample => typeof sample.kind !== 'string' || !signalKinds.has(sample.kind)
-      || (sample.value !== undefined && (typeof sample.value !== 'number' || !Number.isFinite(sample.value)))
-      || (sample.tMs !== undefined && (typeof sample.tMs !== 'number' || !Number.isFinite(sample.tMs) || sample.tMs < 0)))) {
-      stats.rejected += 1
-      console.error('Ignoring packet: invalid sample shape')
-      return
-    }
-    stats.forwarded += 1
-    stats.lastSampleAt = new Date().toISOString()
-    broadcast({ ...packet, sourceId: packet.sourceId ?? 'bci-3-bridge' })
-  } catch (error) {
-    console.error('Invalid JSONL packet:', error instanceof Error ? error.message : String(error))
+    const { proof } = readMessage(raw, 'client-proof', { proof: 'string' })
+    if (!proofMatches(session.clientProof, proof)) throw new Error('bad_proof')
+    clearTimeout(timeout)
+    unauthenticated.delete(socket)
+    if (active) { socket.close(1013, 'bridge_in_use'); return }
+    active = { socket, frameKey: session.frameKey, seq: 0, queuedChars: 0, tail: Promise.resolve() }
+    send(active, JSON.stringify({ ...hello, kinds: signalKinds }))
   }
+  socket.on('message', (raw, isBinary) => {
+    // The client never sends ahead of a reply, and sends nothing once authenticated.
+    if (busy || isBinary || active?.socket === socket) { socket.close(1008, 'protocol_error'); return }
+    busy = true
+    step(String(raw)).then(() => { busy = false }, () => socket.close(1008, 'auth_failed'))
+  })
+}
+
+function send(client: Client, data: string) {
+  if (client.queuedChars + client.socket.bufferedAmount > maxBacklogChars) {
+    console.error('Disconnecting a client that is too slow.')
+    client.socket.terminate()
+    return
+  }
+  const seq = client.seq++
+  client.queuedChars += data.length
+  client.tail = client.tail.then(async () => {
+    const frame = await sealFrame(client.frameKey, seq, data)
+    client.queuedChars -= data.length
+    if (client.socket.readyState === client.socket.OPEN) client.socket.send(frame)
+  })
+}
+
+server.on('error', error => fail(`cannot listen: ${(error as NodeJS.ErrnoException).code ?? error.message}`))
+server.listen(requestedPort, '127.0.0.1', () => {
+  port = (server.address() as AddressInfo).port
+  if (token.generated) console.error(`Token: ${token.generated}\n(A secret for this run only; do not redirect it to a log.)`)
+  console.log(`Declared origin: ${hello.origin}; declared source rate: ${hello.sampleRateHz} Hz. The app shows these as unverified.`)
+  console.log('Pipe JSONL sample/samples packets via stdin; no samples are stored by this process.')
+  console.log(`Tacitweave local bridge listening on ${bridgeUrl(port)}`)
+})
+
+createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line => {
+  if (!line.trim()) return
+  let packet: unknown
+  try { packet = line.length <= bridgeLimits.packetChars ? JSON.parse(line) : null } catch { packet = null }
+  const data = isBridgeInput(packet) ? JSON.stringify({ ...packet, sourceId: packet.sourceId ?? 'bci-3-bridge' }) : ''
+  if (!data || data.length > bridgeLimits.packetChars) {
+    console.error('Ignoring an invalid or oversized packet.')
+    return
+  }
+  if (active) send(active, data)
 })
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     for (const socket of wss.clients) socket.close(1001, 'bridge_shutdown')
     server.close(() => process.exit(0))
+    setTimeout(() => process.exit(0), 1000).unref()
   })
 }

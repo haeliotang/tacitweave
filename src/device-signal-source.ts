@@ -1,63 +1,24 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { bridgeLimits, parseBridgeHello, parseBridgePacket, signalKinds } from './bci3-packet'
+import { bridgeProtocol, createBridgeNonce, deriveBridgeSession, openFrame, parseBridgeToken, proofMatches, readMessage, type BridgeEndpoint } from './crypto/bridge-auth'
 import { isSignalConsent, type SignalConsent } from './somatic-signal'
-import type { SignalKind, SignalOrigin, SignalSample, SignalSource, SignalSourceCapabilities, SignalTrace } from './signal-source'
+import type { SignalOrigin, SignalSample, SignalSource, SignalSourceCapabilities, SignalTrace } from './signal-source'
 
+/** `error` is final: the source has disconnected for good but keeps its samples until stop(). */
 export type DeviceSourceState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'stopped' | 'error'
 
-export interface BridgePacket {
-  type: 'hello' | 'sample' | 'samples' | 'error'
-  token?: string
-  client?: string
-  sourceId?: string
-  kinds?: SignalKind[]
-  sampleRateHz?: number
-  seq?: number
-  streamId?: string
-  origin?: SignalOrigin
-  devicePseudonym?: string
-  adapterVersion?: string
-  tMs?: number
-  kind?: SignalKind
-  value?: number
-  unit?: string
-  label?: string
-  channel?: string
-  samples?: Array<{ tMs?: number; seq?: number; streamId?: string; channel?: string; kind: SignalKind; value?: number; unit?: string; label?: string }>
-  message?: string
-}
+const handshakeTimeoutMs = 5000
 
-const signalKinds: SignalKind[] = ['heart_rate', 'eda', 'breath_phase', 'voice_energy', 'body_event', 'imagery_event', 'relationship_event']
-
-export function isLocalBridgeUrl(value: string): boolean {
+/** The bridge listens on 127.0.0.1 only; another process could answer on ::1 or localhost. */
+export function parseBridgeUrl(value: string): BridgeEndpoint | null {
   try {
     const url = new URL(value)
-    return url.protocol === 'ws:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+    if (url.protocol !== 'ws:' || url.hostname !== '127.0.0.1' || url.username || url.password || url.search || url.hash) return null
+    return { port: Number(url.port || 80), path: url.pathname }
   } catch {
-    return false
+    return null
   }
-}
-
-export function parseBridgePacket(packet: unknown, receivedAtMs: number, sourceId: string): SignalSample[] {
-  if (!packet || typeof packet !== 'object') return []
-  const data = packet as BridgePacket
-  if (data.type !== 'sample' && data.type !== 'samples') return []
-  const raw: Array<{ tMs?: number; seq?: number; streamId?: string; channel?: string; kind?: SignalKind; value?: number; unit?: string; label?: string }> = data.type === 'sample'
-    ? [{ tMs: data.tMs, seq: data.seq, streamId: data.streamId, channel: data.channel, kind: data.kind, value: data.value, unit: data.unit, label: data.label }]
-    : (data.samples ?? [])
-  return raw
-    .filter((sample): sample is { tMs?: number; seq?: number; streamId?: string; channel?: string; kind: SignalKind; value?: number; unit?: string; label?: string } => Boolean(sample.kind && signalKinds.includes(sample.kind)))
-    .map(sample => ({
-      tMs: typeof sample.tMs === 'number' && Number.isFinite(sample.tMs) && sample.tMs >= 0 ? sample.tMs : receivedAtMs,
-      kind: sample.kind,
-      ...(typeof sample.value === 'number' && Number.isFinite(sample.value) ? { value: sample.value } : {}),
-      ...(typeof sample.unit === 'string' ? { unit: sample.unit } : {}),
-      ...(typeof sample.label === 'string' ? { label: sample.label } : {}),
-      ...(typeof sample.seq === 'number' && Number.isInteger(sample.seq) && sample.seq >= 0 ? { seq: sample.seq } : {}),
-      ...(typeof sample.streamId === 'string' && sample.streamId.length > 0 ? { streamId: sample.streamId } : {}),
-      ...(typeof sample.channel === 'string' && sample.channel.length > 0 ? { channel: sample.channel } : {}),
-      sourceId,
-    }))
 }
 
 export interface BridgeHealth {
@@ -76,14 +37,14 @@ export function reconnectDelay(attempt: number): number {
 }
 
 /**
- * BCI-2 bridge contract. The browser only connects to a localhost WebSocket
- * bridge; it does not speak LSL directly and never uploads samples.
+ * Client of the local device bridge. The bridge must prove the shared token
+ * before anything it sends is used; it still only declares its own origin.
  */
 export class WebSocketSignalSource implements SignalSource {
   readonly id = 'local-bridge'
   readonly label = '本机 LSL/设备桥接'
   readonly capabilities: SignalSourceCapabilities = {
-    kinds: ['heart_rate', 'eda', 'breath_phase', 'voice_energy', 'body_event', 'imagery_event', 'relationship_event'],
+    kinds: [...signalKinds],
     requiresPermission: true,
     rawSignal: true,
     localOnly: true,
@@ -99,95 +60,161 @@ export class WebSocketSignalSource implements SignalSource {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private stopped = false
   private expectedIntervalMs: number | null = null
-  private sampleTimes: number[] = []
+  private durationTimer: ReturnType<typeof setTimeout> | null = null
+  private sourceIds = new Set<string>()
   private rejected = 0
   private reconnects = 0
-  private origin: SignalOrigin = 'unknown'
+  private origin: SignalOrigin | null = null
   private devicePseudonym: string | undefined
   private adapterVersion: string | undefined
   private streamId: string | undefined
 
-  constructor(private readonly url: string, private readonly token: string, private readonly onState?: (state: DeviceSourceState, message?: string) => void) {
-    if (!isLocalBridgeUrl(url)) throw new Error('local_bridge_url_required')
+  private readonly endpoint: BridgeEndpoint
+  private readonly token: Uint8Array
+
+  constructor(
+    private readonly url: string,
+    token: string,
+    private readonly onState?: (state: DeviceSourceState, message?: string) => void,
+    private readonly limits: Pick<typeof bridgeLimits, 'totalSamples' | 'durationMs'> = bridgeLimits,
+  ) {
+    const endpoint = parseBridgeUrl(url)
+    if (!endpoint) throw new Error('local_bridge_url_required')
+    this.endpoint = endpoint
+    try { this.token = parseBridgeToken(token) } catch { throw new Error('bridge_token_invalid') }
   }
+
+  get sampleCount() { return this.samples.length }
 
   start(consent: SignalConsent) {
     if (!isSignalConsent(consent)) throw new Error('local_signal_consent_required')
-    if (this.socket) return
+    if (this.startedAt && !this.stopped) return
     this.consent = consent
     this.startedAt = new Date()
     this.samples = []
-    this.sampleTimes = []
+    this.sourceIds.clear()
     this.rejected = 0
     this.reconnects = 0
     this.reconnectAttempts = 0
-    this.origin = 'unknown'
+    this.expectedIntervalMs = null
+    this.origin = null
     this.devicePseudonym = undefined
     this.adapterVersion = undefined
     this.streamId = undefined
     this.stopped = false
-    this.clearReconnect()
+    this.durationTimer = setTimeout(() => this.fail('bridge_duration_limit'), this.limits.durationMs)
     this.open()
   }
 
-  private clearReconnect() {
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = null
-    }
+  private disconnect() {
+    this.stopped = true
+    if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer)
+    if (this.durationTimer !== null) clearTimeout(this.durationTimer)
+    this.reconnectTimer = null
+    this.durationTimer = null
+    const socket = this.socket
+    this.socket = null
+    socket?.close()
+  }
+
+  private fail(reason: string) {
+    if (this.stopped) return
+    this.disconnect()
+    this.onState?.('error', reason)
   }
 
   private open() {
-    if (this.stopped) return
     const socket = new WebSocket(this.url)
     this.socket = socket
     this.onState?.(this.reconnects ? 'reconnecting' : 'connecting')
-    socket.onopen = () => {
-      this.reconnectAttempts = 0
-      socket.send(JSON.stringify({ type: 'hello', client: 'tacitweave', token: this.token }))
-      this.onState?.('connected')
-    }
-    socket.onerror = () => this.onState?.('error', 'bridge_connection_error')
-    socket.onclose = () => {
+    const clientNonce = createBridgeNonce()
+    let frameKey: Uint8Array | null = null
+    let answered = false
+    let seq = 0
+    const lost = () => {
+      clearTimeout(timer)
       if (this.socket !== socket) return
       this.socket = null
-      if (this.stopped) return
+      socket.close()
       this.scheduleReconnect()
     }
-    socket.onmessage = event => {
-      try {
-        const packet = JSON.parse(String(event.data)) as BridgePacket
-        if (packet.type === 'hello') {
-          if (typeof packet.sampleRateHz === 'number' && Number.isFinite(packet.sampleRateHz) && packet.sampleRateHz > 0) this.expectedIntervalMs = 1000 / packet.sampleRateHz
-          this.origin = packet.origin === 'hardware' || packet.origin === 'simulated' ? packet.origin : packet.origin === 'unknown' ? 'unknown' : 'unknown'
-          if (typeof packet.devicePseudonym === 'string' && packet.devicePseudonym.length > 0) this.devicePseudonym = packet.devicePseudonym
-          if (typeof packet.adapterVersion === 'string' && packet.adapterVersion.length > 0) this.adapterVersion = packet.adapterVersion
-          if (typeof packet.streamId === 'string' && packet.streamId.length > 0) this.streamId = packet.streamId
-          return
-        }
-        if (packet.type === 'error') { this.onState?.('error', packet.message ?? 'bridge_error'); return }
-        const receivedAtMs = this.startedAt ? Date.now() - this.startedAt.getTime() : 0
-        const samples = parseBridgePacket(packet, receivedAtMs, packet.sourceId ?? this.id)
-        this.rejected += samples.length ? 0 : 1
-        this.samples.push(...samples)
-        this.sampleTimes.push(...samples.map(sample => sample.tMs))
-        for (const sample of samples) for (const listener of this.listeners) listener(sample)
-      } catch {
-        this.rejected += 1
-        this.onState?.('error', 'invalid_bridge_packet')
+    // A peer that accepts and stays silent may never complete a close, so do not wait for one.
+    const timer = setTimeout(lost, handshakeTimeoutMs)
+
+    const receive = async (raw: string) => {
+      if (!frameKey) {
+        const { protocol, nonce, proof } = readMessage(raw, 'bridge-proof', { protocol: 'string', nonce: 'string', proof: 'string' })
+        if (protocol !== bridgeProtocol) throw new Error('unsupported_protocol')
+        const session = await deriveBridgeSession(this.token, clientNonce, nonce, this.endpoint)
+        if (!proofMatches(session.bridgeProof, proof)) throw new Error('bad_proof')
+        if (this.socket !== socket) return
+        frameKey = session.frameKey
+        socket.send(JSON.stringify({ type: 'client-proof', proof: session.clientProof }))
+        return
       }
+      const packet: unknown = JSON.parse(await openFrame(frameKey, seq, raw))
+      if (this.socket !== socket) return
+      seq += 1
+      if (seq > 1) { this.ingest(packet); return }
+      const hello = parseBridgeHello(packet)
+      if (!hello) throw new Error('hello_expected')
+      clearTimeout(timer)
+      this.reconnectAttempts = 0
+      this.expectedIntervalMs = 1000 / hello.sampleRateHz
+      // One timeline has one origin; a bridge that changes its claim midway has none.
+      this.origin = this.origin === null || this.origin === hello.origin ? hello.origin : 'unknown'
+      this.devicePseudonym = hello.devicePseudonym
+      this.adapterVersion = hello.adapterVersion
+      this.streamId = hello.streamId
+      this.onState?.('connected')
     }
+
+    // Verification is asynchronous; the queue keeps messages, and the close after them, in order.
+    let queue = Promise.resolve()
+    const enqueue = (task: () => void | Promise<void>) => {
+      queue = queue.then(() => this.socket === socket ? task() : undefined).catch(() => {
+        clearTimeout(timer)
+        if (this.socket === socket) this.fail(frameKey ? 'bridge_frame_rejected' : 'bridge_auth_failed')
+      })
+    }
+    socket.onopen = () => socket.send(JSON.stringify({ type: 'client-hello', protocol: bridgeProtocol, nonce: clientNonce }))
+    socket.onmessage = event => {
+      const raw: unknown = event.data
+      // Until its proof is checked the peer gets exactly one message.
+      const acceptable = typeof raw === 'string' && raw.length <= bridgeLimits.frameChars && (frameKey !== null || !answered)
+      answered = true
+      enqueue(() => {
+        if (!acceptable) throw new Error('unexpected_message')
+        return receive(raw)
+      })
+    }
+    socket.onclose = event => enqueue(() => {
+      if (event.code === 1008) throw new Error('refused')
+      lost()
+    })
+  }
+
+  private ingest(packet: unknown) {
+    const type = (packet as { type?: unknown } | null)?.type
+    if (type !== 'sample' && type !== 'samples') throw new Error('unknown_packet_type')
+    const parsed = parseBridgePacket(packet, Date.now() - this.startedAt!.getTime(), this.id)
+    const sources = new Set([...this.sourceIds, ...parsed.map(sample => sample.sourceId)])
+    if (!parsed.length || sources.size > bridgeLimits.sources) { this.rejected += 1; return }
+    this.sourceIds = sources
+    const accepted = parsed.slice(0, this.limits.totalSamples - this.samples.length)
+    this.samples.push(...accepted)
+    for (const sample of accepted) for (const listener of this.listeners) listener(sample)
+    if (this.samples.length >= this.limits.totalSamples) this.fail('bridge_sample_limit')
   }
 
   private scheduleReconnect() {
-    if (this.stopped || this.reconnectTimer !== null) return
-    this.reconnectAttempts += 1
-    this.reconnects += 1
-    if (this.reconnectAttempts > 8) {
-      this.onState?.('error', 'bridge_reconnect_exhausted')
+    if (this.reconnectAttempts >= 8) {
+      this.fail('bridge_reconnect_exhausted')
       return
     }
-    this.onState?.('reconnecting', `bridge_reconnect_${this.reconnectAttempts}`)
+    this.reconnectAttempts += 1
+    this.reconnects += 1
+    this.onState?.('reconnecting')
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       this.open()
@@ -195,7 +222,7 @@ export class WebSocketSignalSource implements SignalSource {
   }
 
   health(): BridgeHealth {
-    const ordered = [...this.sampleTimes].sort((left, right) => left - right)
+    const ordered = this.samples.map(sample => sample.tMs).sort((left, right) => left - right)
     const gaps = ordered.slice(1).map((value, index) => value - ordered[index]).filter(value => value > 0)
     const meanIntervalMs = gaps.length ? gaps.reduce((sum, value) => sum + value, 0) / gaps.length : null
     const jitterMs = meanIntervalMs === null || this.expectedIntervalMs === null
@@ -207,17 +234,13 @@ export class WebSocketSignalSource implements SignalSource {
       rejected: this.rejected,
       expectedIntervalMs: this.expectedIntervalMs,
       meanIntervalMs: meanIntervalMs === null ? null : Number(meanIntervalMs.toFixed(2)),
-      maxGapMs: gaps.length ? Math.max(...gaps) : null,
+      maxGapMs: gaps.length ? gaps.reduce((largest, gap) => Math.max(largest, gap)) : null,
       jitterPercent: jitterMs === null ? null : Number(jitterMs),
     }
   }
 
   stop(): SignalTrace {
-    this.stopped = true
-    this.clearReconnect()
-    const socket = this.socket
-    this.socket = null
-    socket?.close()
+    this.disconnect()
     this.onState?.('stopped')
     if (!this.consent || !this.startedAt) throw new Error('signal_source_not_started')
     return {
@@ -228,7 +251,7 @@ export class WebSocketSignalSource implements SignalSource {
       consent: this.consent,
       samples: [...this.samples],
       simulated: this.origin !== 'hardware',
-      ...(this.origin ? { origin: this.origin } : {}),
+      origin: this.origin ?? 'unknown',
       ...(this.devicePseudonym ? { devicePseudonym: this.devicePseudonym } : {}),
       ...(this.adapterVersion ? { adapterVersion: this.adapterVersion } : {}),
       ...(this.streamId ? { streamId: this.streamId } : {}),

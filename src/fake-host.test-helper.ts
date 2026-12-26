@@ -1,0 +1,144 @@
+// SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/**
+ * In-memory stand-in for the Rust storage commands, for unit and browser tests.
+ * It follows apps/desktop/src-tauri/src/storage.rs: the same modes, checks,
+ * error strings, and fields that are ignored.
+ */
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
+export interface HostFault {
+  /** Fail the n-th storage command from now, counting from 1. */
+  at: number
+  /** `after` performs the command and loses the reply. */
+  when: 'before' | 'after'
+  error?: string
+}
+
+const collections: Array<[row: string, field: string, list: boolean]> = [
+  ['motifs', 'motifs', true], ['relationships', 'relationships', true], ['field', 'field', false], ['signals', 'signals', true],
+  ['captures', 'captures', true], ['symbolic_sessions', 'symbolicSessions', true], ['experience_spaces', 'spaces', true],
+]
+const emptyValue = (list: boolean): Json => list ? [] : { version: 'field-layout-v1', positions: {}, links: [] }
+const isObject = (value: unknown): value is Record<string, Json> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+const isValid = (value: unknown, list: boolean) => list ? Array.isArray(value) : isObject(value) && value.version === 'field-layout-v1' && isObject(value.positions) && Array.isArray(value.links)
+/** serde_json maps are ordered by key. */
+const reorder = (value: Json): Json => Array.isArray(value) ? value.map(reorder) : isObject(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, reorder(value[key])])) : value
+
+export class FakeHost {
+  rows = new Map<string, string>()
+  generation = 0
+  envelope: string | null = null
+  leftovers: string[] = []
+  exports = new Map<string, string>()
+  calls: string[] = []
+  fault: HostFault | null = null
+
+  /** Everything on disk, for checking that no plaintext is left. */
+  dump() { return JSON.stringify([[...this.rows], this.envelope]) }
+
+  async invoke(command: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    this.calls.push(command)
+    const input = JSON.parse(JSON.stringify(args)) as Record<string, Json>
+    await Promise.resolve()
+    const { fault } = this
+    const hit = fault !== null && (fault.at -= 1) === 0
+    if (hit) this.fault = null
+    if (hit && fault.when === 'before') throw fault.error ?? 'database_error: injected'
+    const result = this.dispatch(command, input)
+    if (hit) throw fault.error ?? 'database_error: reply lost'
+    return result === undefined ? null : JSON.parse(JSON.stringify(result))
+  }
+
+  private dispatch(command: string, args: Record<string, Json>): unknown {
+    switch (command) {
+      case 'host_info': return { platform: 'test', app_version: '9.9.9', app_data_dir: '/data', database_path: '/data/tacitweave.db', sandbox: 'app-data-api-only' }
+      case 'db_status': return { path: '/data/tacitweave.db', ready: true, tables: 3, schema_version: 3 }
+      case 'load_state': return this.load()
+      case 'commit_plain': return this.commitPlain(args)
+      case 'commit_vault': return this.commitVault(args)
+      case 'clear_state':
+        this.rows.clear()
+        this.envelope = null
+        this.generation += 1
+        return { generation: this.generation, leftovers: this.leftovers }
+      case 'write_export': {
+        const name = String(args.name)
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.(json|txt)$/.test(name)) throw 'invalid_export_name'
+        const [stem, extension] = [name.slice(0, name.lastIndexOf('.')), name.slice(name.lastIndexOf('.'))]
+        let path = `/Downloads/${name}`
+        for (let suffix = 1; this.exports.has(path); suffix += 1) path = `/Downloads/${stem}-${suffix}${extension}`
+        this.exports.set(path, String(args.contents))
+        return path
+      }
+      default: throw `unknown command ${command}`
+    }
+  }
+
+  private load() {
+    const snapshot: Record<string, Json> = {}
+    const unreadableKeys: string[] = []
+    let hasPlaintext = false
+    for (const [key, text] of [...this.rows].sort()) {
+      if (key === 'encrypted') continue
+      hasPlaintext = true
+      const collection = collections.find(([row]) => row === key)
+      let value: Json | undefined
+      try { value = JSON.parse(text) as Json } catch { /* unreadable */ }
+      if (collection && isValid(value, collection[2])) snapshot[collection[1]] = value!
+      else unreadableKeys.push(key)
+    }
+    for (const [, field, list] of collections) snapshot[field] ??= emptyValue(list)
+    const legacy = this.rows.get('encrypted') ?? null
+    const mode = this.envelope !== null ? (hasPlaintext || legacy !== null ? 'conflict' : 'vault') : legacy !== null ? 'legacy-encrypted' : hasPlaintext ? 'plain' : 'empty'
+    return { generation: this.generation, mode, snapshot: hasPlaintext ? snapshot : null, envelope: this.envelope, legacyEncrypted: legacy, unreadableKeys }
+  }
+
+  private check({ expectedGeneration, resolveConflict }: Record<string, Json>) {
+    if (expectedGeneration !== this.generation) throw 'generation_conflict'
+    if (this.envelope !== null && !this.head(this.envelope)) throw 'unsupported_envelope'
+    const legacy = this.rows.get('encrypted')
+    if (legacy !== undefined && (JSON.parse(legacy) as { version?: string }).version !== 'encrypted-local-state-v1') throw 'unsupported_envelope'
+    if (this.envelope !== null && this.rows.size && !resolveConflict) throw 'state_conflict'
+  }
+
+  private head(text: string) {
+    const head = JSON.parse(text) as { format: string; version: number; vaultId: string; keyEpoch: number; revision: number }
+    return head.format === 'tacitweave-envelope' && head.version === 2 ? head : null
+  }
+
+  private commitPlain(args: Record<string, Json>) {
+    const snapshot = args.snapshot as Record<string, Json>
+    const rows = collections.map(([row, field, list]) => {
+      const value = snapshot[field]
+      if (value === undefined && !['motifs', 'relationships'].includes(row)) return [row, JSON.stringify(emptyValue(list))] as const
+      if (!isValid(value, list)) throw `invalid_${row}`
+      return [row, JSON.stringify(reorder(value))] as const
+    })
+    this.check(args)
+    if ((this.envelope !== null || this.rows.has('encrypted')) && !args.leaveVault) throw 'vault_present'
+    this.rows.delete('encrypted')
+    for (const [row, text] of rows) this.rows.set(row, text)
+    this.envelope = null
+    this.generation += 1
+    return { generation: this.generation }
+  }
+
+  private commitVault(args: Record<string, Json>) {
+    if (typeof args.envelope !== 'string') throw 'invalid_envelope'
+    const next = this.head(args.envelope)
+    if (!next) throw 'invalid_envelope'
+    this.check(args)
+    const current = this.envelope === null ? null : this.head(this.envelope)
+    if (current && current.vaultId === next.vaultId && (next.revision <= current.revision || next.keyEpoch < current.keyEpoch)) throw 'revision_rollback'
+    this.rows.clear()
+    this.envelope = args.envelope
+    this.generation += 1
+    return { generation: this.generation, leftovers: this.leftovers }
+  }
+}
+
+/** What the mocked `@tauri-apps/api/core` calls. */
+export const tauri = {
+  host: new FakeHost(),
+  invoke: (command: string, args?: Record<string, unknown>): Promise<unknown> => tauri.host.invoke(command, args),
+}

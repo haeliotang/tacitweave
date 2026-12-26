@@ -4,7 +4,7 @@ SPDX-License-Identifier: CC-BY-4.0
 -->
 # Auto-update plan
 
-日期：2026-11-04。状态：已实现显式更新检查；**完整自动下载/安装尚未启用 updater**，没有提交 updater 私钥。
+日期：2026-12-26。状态：已实现显式更新检查；**完整自动下载/安装尚未启用 updater**，没有提交 updater 私钥。
 
 ## 为什么现在不直接打开
 
@@ -33,12 +33,11 @@ pnpm tauri signer generate -w ~/.tauri/tacitweave-updater.key
 ```
 
    - 公钥填入 `tauri.conf.json` 的 updater 配置。
-   - 私钥放入 GitHub Actions Secret，例如 `TAURI_SIGNING_PRIVATE_KEY`。
-   - 私钥密码放入 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
+   - 私钥离线保管，在维护者机器上签名；不要放进 GitHub Actions Secret，否则被入侵的工作流就能签发更新。
    - 私钥文件不要进入仓库、不要粘贴到聊天。
 
 3. 添加 updater endpoint 和版本清单；每个平台生成 updater artifact（`.sig`）与 `latest.json`。
-4. 在 `Desktop builds` 中生成 `.sig`，并把 `latest.json` 附加到同一个 Release。
+4. 离线生成 `.sig`：`tauri signer sign --app-version 0.2.0 <file>`。版本必须写入签名，并在 updater 配置中启用 `requireSignedVersion`，否则旧的有效安装包可被当作新版本推送。再把 `latest.json` 附加到同一个 Release。
 5. 增加启动时 check 更新、下载、验证、重启的 UI；失败时保留旧版本，不阻塞本地使用。
 6. 在 macOS/Windows/Linux 上分别测试：无更新、有更新、签名错误、网络中断、回滚。
 
@@ -48,7 +47,8 @@ pnpm tauri signer generate -w ~/.tauri/tacitweave-updater.key
 - 更新 endpoint 必须 HTTPS；如果托管在 GitHub Release，release 发布者账号必须启用 2FA。
 - 默认不自动静默安装；至少显示更新内容和用户确认。
 - 旧版本保留可回退路径；出现安全问题时撤销 release 并发布修复版本。
-- 若 key 泄露，立即撤销/轮换 key，并发布新的签名清单；旧更新通道视为不可信。
+- Tauri updater 只信任一把 Ed25519 公钥，没有撤销机制，也不抗量子。key 泄露后，已安装的旧版本无法自动恢复，只能请用户手动安装。
+- 因此启用前必须先有：受保护的签名流程、客户端内的换钥方案，以及对 [项目发布签名](release-signing.md) 的验证。
 
 ## 清单生成器（已提供）
 
@@ -57,13 +57,15 @@ pnpm tauri signer generate -w ~/.tauri/tacitweave-updater.key
 ```sh
 node scripts/make-updater-manifest.mjs \
   --version 0.2.0 --tag v0.2.0 --repo haeliotang/tacitweave \
+  --public-key path/tacitweave-updater.key.pub \
   --platform windows-x86_64=path/Tacitweave_0.2.0_x64-setup.exe.sig \
   --platform linux-x86_64=path/Tacitweave_0.2.0_amd64.AppImage.sig \
   --platform darwin-aarch64=path/Tacitweave_0.2.0_aarch64.app.tar.gz.sig \
   --notes "..." --out latest.json
 ```
 
-- 只读取 Tauri 生成的 `.sig` 文件，不读取或输出私钥。
+- 用公钥验证每个 `.sig`，安装包必须与它在同一目录；不读取或输出私钥。
+- 要求 tag 等于 `v` 加版本号，并要求签名覆盖文件名和版本。`notes` 和 URL 不受签名保护。
 - `platforms` key 必须是 Tauri 支持的 `darwin-aarch64`、`darwin-x86_64`、`linux-x86_64`、`windows-x86_64`。
 - 产物 URL 默认指向 GitHub Release 的 tag 资产；也可用 `--base-url` 覆盖。
 - 生成的 `latest.json` 需要在启用 updater 后附加到同一个 Release。

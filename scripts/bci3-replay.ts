@@ -7,7 +7,7 @@
  * hardware capture:
  *
  *   pnpm bci:replay --in recording.jsonl --jitter-ms 20 --drop-every 50 \
- *     | pnpm bci:bridge --port 8765 --token local-dev-token --rate 1
+ *     | pnpm bci:bridge --rate 1 --origin simulated
  */
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'

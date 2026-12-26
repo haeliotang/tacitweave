@@ -16,7 +16,9 @@ apps/desktop/
   src-tauri/
     Cargo.toml
     tauri.conf.json
-    src/lib.rs                # Rust 宿主
+    src/lib.rs                # Tauri 命令
+    src/storage.rs            # SQLite 状态切换
+    src/files.rs              # 文件权限、旧数据库导入、旧副本清理、导出
     src/main.rs
     capabilities/default.json
     icons/
@@ -28,28 +30,46 @@ src/
 
 - 前端：React 19 + TypeScript + Vite。
 - 桌面宿主：Tauri 2 + Rust。
-- 前端通过 `src/local-store.ts` 读取/写入本地快照：Tauri 下走 SQLite，Web 预览回退到 `localStorage`；首次在 Tauri 打开时会把已有 Web 数据迁移到 SQLite。
+- 前端通过 `src/local-store.ts` 读取/写入本地状态：Tauri 下走 SQLite，Web 预览用 `localStorage`。
 
 ## 2. Rust 宿主
 
-`apps/desktop/src-tauri/src/lib.rs` 提供：
+参数、返回值与状态定义见 [密码学架构](../security/CRYPTO-ARCHITECTURE.md) 第 3 节。
 
 | command | 用途 |
 | --- | --- |
 | `host_info` | 平台、版本、app data 目录、数据库路径、文件 API 边界（不是 OS 沙箱） |
-| `db_status` | SQLite 是否就绪、表数量 |
-| `read_local_text` | 只读 app data/local-files 下的文本，限制 1 MB |
-| `write_local_text` | 只写 app data/local-files，文件名禁止路径分隔符/`..`，限制 1 MB |
-| `load_local_state` | 从 SQLite `local_state` 读取片段/关系瞬间快照 |
-| `save_local_state` | 写入/更新片段与关系瞬间快照 |
-| `clear_local_state` | 删除本机快照 |
-| `export_local_state` | 把当前快照写到 app data/local-files/tacitweave-export-*.json |
-| `import_local_state` | 从 app data/local-files 导入命名 JSON 快照 |
+| `db_status` | SQLite 是否就绪、表数量、schema 版本 |
+| `load_state` | 读取代际、模式、明文快照与密文信封 |
+| `commit_plain` | 写入明文快照；离开加密时在同一事务内删除密文 |
+| `commit_vault` | 写入密文信封，并在同一事务内删除全部明文行 |
+| `clear_state` | 删除数据库记录、`local-files` 与旧目录，返回仍未删除的路径 |
+| `write_export` | 把导出内容写入“下载”目录，返回实际路径 |
 
-- SQLite 位于 app data：`tacitweave.db`；`local_state` 保存 `motifs`、`relationships`、`field`、`signals`；启用应用锁后保存 `encrypted` 密文并删除明文 key。
-- bundle id 已修正为 `com.inceptless.tacitweave`；启动时会把旧拼写目录（由新标识将 `in` 替换成 `i` 推导）下的 `tacitweave.db` 与 `local-files/` 复制到新目录（不覆盖已有新数据，旧目录保留）。
-- 已建 `local_meta` 与 `local_state` 表；界面中的片段、关系瞬间、场域节点位置/用户连线与信号 session 摘要通过 `local_state` 持久化。
-- 没有暴露任意文件系统路径；没有网络权限；没有 shell 插件。
+`commit_plain` 与 `commit_vault` 另有可选参数 `resolveConflict`；`leaveVault` 省略时为 `false`。`envelope` 是信封的 JSON 文本，不是对象。
+
+命令出错时返回以下字符串，冒号后可能带细节：
+
+| 错误 | 含义 |
+| --- | --- |
+| `generation_conflict` | 其他实例已写入，须重新读取 |
+| `state_conflict` | 信封与明文行或旧密文并存（例如之后又运行过 v0.1.5）；只有 `resolveConflict=true` 才会丢弃信封以外的内容 |
+| `vault_present` | 存在密文，但没有 `leaveVault=true` |
+| `unsupported_envelope` | 已存的密文无法识别，拒绝覆盖；只有 `clear_state` 能删除它 |
+| `invalid_envelope`、`invalid_<集合名>` | 提交的内容不符合格式 |
+| `revision_rollback` | 同一保险库的 `revision` 未增大或 `keyEpoch` 减小 |
+| `payload_too_large` | 明文超过 32 MiB，或信封超过相应的 Base64 长度加 64 KiB |
+| `legacy_migration_failed` | 旧数据库导入失败；不会改为打开空数据库，下次调用会重试 |
+| `database_busy`、`disk_full`、`database_corrupt`、`database_error`、`file_error` | 数据库或文件错误 |
+| `invalid_export_name`、`export_name_exhausted`、`download_dir_unavailable` | 导出失败 |
+
+- **数据库**：app data 下的 `tacitweave.db`。明文在 `local_state`，信封与代际在 `vault_state`，其余在 `local_meta`。写入使用 `synchronous=FULL`、`secure_delete=ON`，在 macOS 上另用 `fullfsync`。
+- **权限**：在 Unix 上，数据目录为 0700，数据库、日志与导出文件为 0600，启动时修复旧权限。Windows 依赖 AppData 的用户 ACL，未单独验证。
+- **旧数据**：没有当前数据库时，从旧 bundle id 目录导入第一个有记录的数据库（复制、完整性检查、改名）。旧目录保留到启用加密或删除全部数据时，然后连同旧标识的 WebView 存储一起删除；不跟随符号链接。之后不再导入。只会导入一个旧数据库，其余旧目录中的内容不会合并。
+- **清理**：启用加密后的清理若被中断，会在下次启动或保存时继续；`leftovers` 列出仍存在的路径。
+- **导出**：只接受 ASCII 字母、数字、`-`、`_`、`.` 组成的 `.json` 或 `.txt` 文件名；重名时加数字后缀。macOS 可能会询问是否允许访问“下载”文件夹。
+- **限制**：SSD 残留、文件系统快照和系统备份中的旧明文无法由应用清除。
+- 没有暴露任意文件系统路径；没有 shell 插件。
 
 ## 3. 主题与语言
 
@@ -98,18 +118,17 @@ pnpm tauri:dev
 
 首次会编译 Tauri Rust 依赖（数百个 crate）。`beforeDevCommand` 会启动根目录 Vite；`frontendDist` 指向根 `dist`。
 
-## 6. 本会话验证
+## 6. 验证记录
 
 - `pnpm build`：通过
 - `pnpm test`：51 项通过
 - `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml`：通过
-- `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml`：8 个宿主测试通过（文件 API 边界/符号链接 + SQLite 快照）
+- `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`：33 项通过（2026-12-26，macOS），包括逐语句故障注入、并发实例、提交中途终止进程和 IPC 参数名
 - `pnpm tauri:dev`：Vite 启动、Rust 编译完成；普通工作区权限下 WebKit 写入被拒绝。使用完整宿主权限重试后窗口进程成功启动，无 setup 错误。
 - `pnpm tauri:build --bundles app`：成功生成 `Tacitweave.app`（约 10.45 MiB；无 Developer ID 签名），并应用自定义 Tacitweave 图标。
 - `pnpm package:macos` 会构建、`strip -x`、ad-hoc 重签名并生成 zip；本机验证 app 约 8.4 MiB、zip 约 3.4 MB。
 - 本机 Homebrew Rust 1.94 下必须显式设置 `CARGO_PROFILE_RELEASE_STRIP=none`，否则 Tauri CLI 的 strip 会破坏 proc-macro dylib；根脚本和 CI 已设置。
 - 启动打包后的 App：成功创建 `~/Library/Application Support/com.inceptless.tacitweave/tacitweave.db`，包含 `local_meta` 与 `local_state` 表。
-- 导出/导入：Rust 命令写入/读取 app data/local-files；前端也支持 JSON 下载与文件导入。
 - 签名、公证与正式安装包尚未验收。
 - Web 预览截图：见上方图片。
 
@@ -139,7 +158,7 @@ sh scripts/desktop-sign-adhoc.sh
 
 1. 在正常 macOS 用户会话运行 `pnpm tauri:dev`，目视检查交通灯、拖拽区与三栏布局。
 2. 迁移已完成基础链路；继续把信号摘要/BCI 时间轴也纳入 SQLite。
-3. 继续补导出/导入命令的端到端测试。
+3. 在 Windows 与 Linux 上运行宿主测试，并验证“下载”目录导出。
 4. 打包已能生成未签名 `.app`；下一步是签名/公证与正式安装包。
 
 ## 9. 应用图标
@@ -158,8 +177,8 @@ node_modules/.bin/tauri icon apps/desktop/src-tauri/icons/icon-source.svg \
 
 ## 10. 安全与 BCI-3
 
-- Tauri CSP 已从 `null` 收紧；只允许本机 IPC、应用自身资源与本机 WebSocket。
-- 应用锁：本机 PIN（PBKDF2-HMAC-SHA256 校验）+ AES-GCM 加密本地快照；可配置无操作自动锁定（默认 5 分钟）；连续 5 次错误 PIN 锁定 30 秒。不是系统锁屏，忘记 PIN 只能删除本机数据重置。
+- 发布版 CSP 只允许应用自身资源、Tauri IPC、GitHub 最新版本接口这一个地址，以及 `ws://127.0.0.1`（端口由用户填写）；`ws://localhost` 不可用。开发所需的例外在 `devCsp`。
+- 应用锁：口令加密本地状态，算法与密钥层级见 [密码学架构](../security/CRYPTO-ARCHITECTURE.md)。它不是系统锁屏；口令与恢复密钥都丢失时，只能删除本机数据。
 - BCI-3 bridge：`pnpm bci:bridge`，只监听 `127.0.0.1`，要求 token 与来源检查；协议见 [BCI-3](vision/bci-3-local-bridge.md)。
 - 原始音频/原始神经数据不持久化；只保存摘要。
 

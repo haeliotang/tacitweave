@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
+import { chinese, expectAccessible, webState } from './helpers'
 
 test('exports a v2 dataset and imports it back', async ({ page }) => {
   await page.goto('/')
@@ -25,7 +26,16 @@ test('exports a v2 dataset and imports it back', async ({ page }) => {
     mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify(dataset)),
   })
+  const preview = page.getByRole('alertdialog')
+  await expect(preview.locator('tbody tr').first().locator('td')).toHaveText(['2', '2'])
+  await expectAccessible(page)
+  expect(chinese(await preview.innerText())).toEqual([])
+  await preview.getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByText(/Imported/)).toHaveCount(0)
+  await page.locator('input[type="file"]').setInputFiles({ name: 'empty.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...dataset, relationships: [] })) })
+  await preview.getByRole('button', { name: 'Replace' }).click()
   await expect(page.getByText(/Imported/)).toBeVisible()
+  await expect.poll(async () => (await webState(page))?.snapshot?.relationships.length).toBe(0)
 
   await page.locator('input[type="file"]').setInputFiles({
     name: 'broken.json',
@@ -54,6 +64,7 @@ test('imports a legacy v1 dataset', async ({ page }) => {
       relationships: [],
     })),
   })
+  await page.getByRole('dialog').getByRole('button', { name: 'Replace' }).click()
   await expect(page.getByText(/Imported 1/)).toBeVisible()
   await page.getByRole('button', { name: /Field$/ }).click()
   await expect(page.locator('.field-node')).toHaveCount(1)
@@ -63,24 +74,38 @@ test('exports and imports an encrypted backup', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: 'Load demo field' }).click()
   await page.getByRole('button', { name: /Settings$/ }).click()
-  page.on('dialog', dialog => dialog.accept('correct horse battery'))
 
   const downloadPromise = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Export encrypted backup' }).click()
+  const fill = async (value: string) => {
+    await page.getByLabel(/^Backup passphrase/).fill(value)
+    await page.getByLabel('Repeat the backup passphrase').fill(value)
+    await page.getByRole('button', { name: 'Encrypt and export' }).click()
+  }
+  await fill('fourteen chars')
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('too short')
+  await fill('correct horse battery')
   const download = await downloadPromise
   const filePath = await download.path()
   expect(filePath).not.toBeNull()
   const backupText = await readFile(filePath!, 'utf8')
-  const backup = JSON.parse(backupText) as { format: string; ciphertext: string }
-  expect(backup.format).toBe('tacitweave-encrypted-backup-v1')
-  expect(backup.ciphertext).not.toContain('Demo')
-  expect(backup.ciphertext).not.toContain('motif')
+  const backup = JSON.parse(backupText) as { format: string }
+  expect(backup.format).toBe('tacitweave-envelope')
+  expect(backupText).not.toMatch(/Demo|motif/)
 
   await page.locator('input[type="file"]').setInputFiles({
     name: 'backup.json',
     mimeType: 'application/json',
     buffer: Buffer.from(backupText),
   })
+  const open = async (value: string) => {
+    await page.getByLabel('Backup passphrase', { exact: true }).fill(value)
+    await page.getByRole('button', { name: 'Open', exact: true }).click()
+  }
+  await open('wrong horse battery')
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('incorrect')
+  await open('correct horse battery')
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Replace' }).click()
   await expect(page.getByText(/Imported 2/)).toBeVisible()
 })
 
@@ -105,9 +130,10 @@ test('exports an LSM-0 fixture from local motifs', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: 'Load demo field' }).click()
   await page.getByRole('button', { name: /Settings$/ }).click()
-  page.once('dialog', dialog => dialog.accept('P01'))
   const downloadPromise = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Export LSM-0 sessions' }).click()
+  await page.getByRole('dialog').getByRole('textbox').fill('P01')
+  await page.getByRole('dialog').getByRole('button', { name: 'Export', exact: true }).click()
   const download = await downloadPromise
   const text = await readFile((await download.path())!, 'utf8')
   const records = JSON.parse(text) as Array<{ version: string; participantId: string; somatic: unknown }>
@@ -131,7 +157,6 @@ test('retracting a capture keeps symbolic session history', async ({ page }) => 
   await page.goto('/')
   await page.getByRole('button', { name: /Settings$/ }).click()
   await page.locator('.capture-list').getByRole('button', { name: 'Retract' }).click()
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('tacitweave.captures.v1'))).toBe('[]')
-  const stored = await page.evaluate(() => localStorage.getItem('tacitweave.symbolic-sessions.v1'))
-  expect(JSON.parse(stored ?? '[]')).toEqual([session])
+  await expect.poll(async () => (await webState(page))?.snapshot?.captures).toEqual([])
+  expect((await webState(page))!.snapshot!.symbolicSessions).toEqual([session])
 })

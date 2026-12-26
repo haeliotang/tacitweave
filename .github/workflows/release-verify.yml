@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Read-only check of a release. It uses the trust file of the branch it is started
+# from, so start it from main to apply the latest key revocations.
+name: Verify release signatures
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to check, for example v0.2.0
+        required: true
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Download the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/release"
+      - name: Check build provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          for file in *; do
+            case "$file" in RELEASE-MANIFEST.json | RELEASE-SIGNATURES.json) continue ;; esac
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG"
+          done
+      - name: Check release signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$TAG" --jq .sha)
+          code=0
+          node scripts/release-signature.mjs verify "$RUNNER_TEMP/release" --version "${TAG#v}" --commit "$commit" > "$RUNNER_TEMP/result" 2>&1 || code=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/result"
+          if [ "$code" = 3 ]; then echo "::error title=Unsigned release::$TAG is UNSIGNED. No trusted signature was checked."; fi
+          exit "$code"

@@ -1,37 +1,37 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Encounter, SymbolicAgencyEvent } from './encounter'
 import { createInnerCaptureEncounter } from './inner-encounter'
 import { innerPlanFromCapture } from './inner'
 import { SceneView } from './scene-loader'
-import { createMotif, loadMotifs, type MotifEntry } from './motif-journal'
+import { createMotif, type MotifEntry } from './motif-journal'
 import { createRevisit, symbolicFromSpaceChanges, type RevisitInput } from './continuity'
 import type { DetailTab } from './motif-detail'
 import { dateLabel, localizedLabel, WorkspaceHeader } from './shell-parts'
 // Kept in the main stylesheet: loading it with a lazy view would change the cascade order.
 import './continuity.css'
-import { createRelationshipTrigger, loadRelationshipTriggers, type RelationshipInput, type RelationshipTrigger } from './relationship'
+import { createRelationshipTrigger, type RelationshipInput } from './relationship'
 import { createRelationshipRevisit, type RelationshipRevisitInput } from './relationship-continuity'
-import { clearActiveEncryption, clearLocalSnapshot, disableLocalEncryption, enableLocalEncryption, hasEncryptedLocalState, loadLocalSnapshot, recoverEncryptedSnapshot, saveLocalSnapshot, unlockLocalSnapshot } from './local-store'
-import type { LocalSnapshot } from './local-dataset'
+import { createLocalStore, type LocalStore, type StoreState } from './local-store'
+import { completeSnapshot, snapshotHasData } from './local-dataset'
 import { useLanguage, type Language } from './i18n'
 import { sourceUrl } from './source-link'
 import { useTheme } from './theme'
-import { appLockStorageKey, createAppLockRecord, loadAppLockRecord, loadLockout, lockoutRemainingMs, registerFailedAttempt, saveAppLockRecord, saveLockout, verifyAppLock, type AppLockRecord, type LockoutState } from './app-lock'
-
+import { autoLockStorageKey, loadAutoLockMs, watchIdle } from './app-lock'
 import { getDbStatus, getHostInfo, isTauriRuntime, type DbStatus, type HostInfo } from './host'
 import { fragments, regions, sensations, breaths } from './somatic'
-import { addFieldLink, attachFieldNode, emptyFieldLayout, fieldNodeKey, loadFieldLayout, removeFieldNode, type FieldLayout, type FieldLens, type FieldRange } from './field'
-import { createSignalSession, loadSignalSessions, removeSignalSession, type SignalSession } from './signal-session'
-import type { CaptureProvenance } from './capture'
+import { addFieldLink, attachFieldNode, emptyFieldLayout, fieldNodeKey, removeFieldNode, type FieldLayout, type FieldLens, type FieldRange } from './field'
+import { removeSignalSession, type SignalSession } from './signal-session'
 import { addCaptureProvenance, removeCaptureProvenance } from './capture-ledger'
-import { createSymbolicSession, loadSymbolicSessions, removeSymbolicSession, symbolicSessionCapacity, type SymbolicSession } from './symbolic-session'
+import { createSymbolicSession, removeSymbolicSession } from './symbolic-session'
 
 const MotifDetail = lazy(() => import('./motif-detail').then(module => ({ default: module.MotifDetail })))
 const FieldView = lazy(() => import('./field-view').then(module => ({ default: module.FieldView })))
 const TimelineRail = lazy(() => import('./field-view').then(module => ({ default: module.TimelineRail })))
 const LockScreen = lazy(() => import('./app-lock-view').then(module => ({ default: module.LockScreen })))
+const StorageNotices = lazy(() => import('./storage-notices').then(module => ({ default: module.StorageNotices })))
+const ProblemScreen = lazy(() => import('./app-lock-view').then(module => ({ default: module.ProblemScreen })))
 const AppLockSettings = lazy(() => import('./app-lock-view').then(module => ({ default: module.AppLockSettings })))
 const SomaticEntry = lazy(() => import('./somatic-entry').then(module => ({ default: module.SomaticEntry })))
 const InnerEntry = lazy(() => import('./inner-entry').then(module => ({ default: module.InnerEntry })))
@@ -109,33 +109,20 @@ function ContextPanel({ motif, encounter, onEnter, onBack, onDetail }: { motif: 
   </aside>
 }
 
+type OpenState = Extract<StoreState, { kind: 'open' }>
+
+const starting: StoreState = { kind: 'loading', reason: 'starting' }
+
 export function DesktopShell() {
-  const { lang, setLang, t } = useLanguage()
-  const { theme, toggleTheme } = useTheme()
-  const [view, setView] = useState<View>('field')
-  const [fieldLens, setFieldLens] = useState<FieldLens>('juxtaposition')
-  const [fieldRange, setFieldRange] = useState<FieldRange>('all')
-  const [fieldLayout, setFieldLayout] = useState<FieldLayout>(() => typeof window === 'undefined' ? emptyFieldLayout() : loadFieldLayout(window.localStorage))
-  const [signalSessions, setSignalSessions] = useState<SignalSession[]>(() => typeof window === 'undefined' ? [] : loadSignalSessions(window.localStorage))
-  const [captures, setCaptures] = useState<CaptureProvenance[]>([])
-  const [symbolicSessions, setSymbolicSessions] = useState<SymbolicSession[]>([])
-  const [experienceSpaces, setExperienceSpaces] = useState<import('./experience-space').ExperienceSpaceV2[]>([])
-  const [lockRecord, setLockRecord] = useState<AppLockRecord | null>(() => typeof window === 'undefined' ? null : loadAppLockRecord(window.localStorage))
-  const [locked, setLocked] = useState<boolean>(() => typeof window !== 'undefined' && Boolean(loadAppLockRecord(window.localStorage)))
-  const [recoveryNeeded, setRecoveryNeeded] = useState(false)
-  const [autoLockMs, setAutoLockMs] = useState<number>(() => typeof window === 'undefined' ? 300_000 : Number(window.localStorage.getItem('tacitweave.autolock-ms') ?? 300_000))
-  const [lockout, setLockout] = useState<LockoutState>(() => typeof window === 'undefined' ? { failed: 0, blockedUntil: 0 } : loadLockout(window.localStorage))
-  const [detailTab, setDetailTab] = useState<DetailTab>('overview')
-  const [motifs, setMotifs] = useState<MotifEntry[]>(() => typeof window === 'undefined' ? [] : loadMotifs(window.localStorage))
-  const [relationships, setRelationships] = useState<RelationshipTrigger[]>(() => typeof window === 'undefined' ? [] : loadRelationshipTriggers(window.localStorage))
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [encounter, setEncounter] = useState<Encounter | null>(null)
-  const [replay, setReplay] = useState(0)
-  const [textMode, setTextMode] = useState(false)
-  const [search, setSearch] = useState('')
+  const { t } = useLanguage()
+  const [store] = useState(() => typeof window === 'undefined' ? null : createLocalStore())
+  const state = useSyncExternalStore(store?.subscribe ?? (() => () => {}), store?.getState ?? (() => starting))
+  const [autoLockMs, setAutoLockMs] = useState(() => typeof window === 'undefined' ? 0 : loadAutoLockMs(window.localStorage))
   const [host, setHost] = useState<HostInfo | null>(null)
   const [db, setDb] = useState<DbStatus | null>(null)
+  const [cleared, setCleared] = useState<string[] | null>(null)
 
+  useEffect(() => { void store?.load() }, [store])
   useEffect(() => {
     void (async () => {
       const info = await getHostInfo()
@@ -144,22 +131,50 @@ export function DesktopShell() {
     })()
   }, [])
 
+  const unlocked = state.kind === 'open' && state.mode === 'vault'
   useEffect(() => {
-    let active = true
-    if (lockRecord) { setLocked(true); return () => { active = false } }
-    void loadLocalSnapshot().then(snapshot => {
-      if (!active) return
-      setMotifs(snapshot.motifs)
-      setRelationships(snapshot.relationships)
-      setFieldLayout(snapshot.field ?? emptyFieldLayout())
-      setSignalSessions(snapshot.signals ?? [])
-      setCaptures(snapshot.captures ?? [])
-      setSymbolicSessions(snapshot.symbolicSessions ?? [])
-      setExperienceSpaces(snapshot.spaces ?? [])
-      setSelectedId(current => current && snapshot.motifs.some(motif => motif.id === current) ? current : null)
-    })
-    return () => { active = false }
-  }, [])
+    if (unlocked && store) return watchIdle(autoLockMs, () => void store.lock())
+  }, [autoLockMs, store, unlocked])
+
+  if (!store) return null
+  const updateAutoLock = (value: number) => {
+    try { window.localStorage.setItem(autoLockStorageKey, String(value)) } catch { /* applies until the next start */ }
+    setAutoLockMs(value)
+  }
+  const clear = () => {
+    setCleared(null)
+    void store.clear().then(result => setCleared(result.leftovers))
+  }
+  const loading = <div className="store-loading" role="status"><p>{state.kind === 'loading' && state.reason === 'locking' ? t('正在保存并锁定…') : state.kind === 'loading' && state.reason === 'clearing' ? t('正在删除…') : t('正在读取本机数据…')}</p></div>
+
+  return <>
+    {cleared && <div className={`storage-notice global ${cleared.length ? 'failed' : ''}`} role={cleared.length ? 'alert' : 'status'}>
+      <p>{cleared.length ? <>{t('没有完全删除。这些位置仍有数据：')} <code>{cleared.join(' · ')}</code></> : t('已删除全部本机数据')}</p>
+      <button type="button" className="quiet small" onClick={() => setCleared(null)}>{t('关闭')}</button>
+    </div>}
+    {state.kind === 'open'
+      ? <Workspace store={store} state={state} host={host} db={db} autoLockMs={autoLockMs} onAutoLockChange={updateAutoLock} onClear={clear} />
+      : state.kind === 'loading' ? loading
+      : <Suspense fallback={loading}>{state.kind === 'locked'
+        ? <LockScreen store={store} state={state} autoLockMs={autoLockMs} onClear={clear} />
+        : <ProblemScreen store={store} state={state} onClear={clear} />}</Suspense>}
+  </>
+}
+
+/** Mounted only while the records are readable. All record state comes from the store. */
+function Workspace({ store, state, host, db, autoLockMs, onAutoLockChange, onClear }: { store: LocalStore; state: OpenState; host: HostInfo | null; db: DbStatus | null; autoLockMs: number; onAutoLockChange: (value: number) => void; onClear: () => void }) {
+  const { lang, setLang, t } = useLanguage()
+  const { theme, toggleTheme } = useTheme()
+  const { motifs, relationships, field: fieldLayout, symbolicSessions, spaces } = state.snapshot
+  const [view, setView] = useState<View>('field')
+  const [fieldLens, setFieldLens] = useState<FieldLens>('juxtaposition')
+  const [fieldRange, setFieldRange] = useState<FieldRange>('all')
+  const [detailTab, setDetailTab] = useState<DetailTab>('overview')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [encounter, setEncounter] = useState<Encounter | null>(null)
+  const [replay, setReplay] = useState(0)
+  const [textMode, setTextMode] = useState(false)
+  const [search, setSearch] = useState('')
 
   const rangeDays = fieldRange === 'all' ? Infinity : fieldRange === '90d' ? 90 : 30
   const rangeStart = Number.isFinite(rangeDays) ? Date.now() - rangeDays * 86_400_000 : 0
@@ -173,268 +188,89 @@ export function DesktopShell() {
   const recordAgency = (event: SymbolicAgencyEvent) => {
     setEncounter(current => current ? { ...current, durationSec: event.durationSec ?? current.durationSec, agency: [...(current.agency ?? []), event] } : current)
   }
+  const recordEncounter = (visited: Encounter) => {
+    const session = createSymbolicSession(visited)
+    store.update(snapshot => ({ ...snapshot, symbolicSessions: [session, ...snapshot.symbolicSessions] }))
+  }
+  // Locking unmounts the workspace; a visit in progress is recorded as if the user had left.
+  const openEncounter = useRef(encounter)
+  openEncounter.current = encounter
+  useEffect(() => () => { if (openEncounter.current) recordEncounter(openEncounter.current) }, [])
 
   const start = (next: Encounter) => {
     setEncounter(next)
     setView('space')
-    if (next.capture) {
-      const nextCaptures = addCaptureProvenance(captures, next.capture)
-      setCaptures(nextCaptures)
-      void saveLocalSnapshot({ motifs, relationships, field: fieldLayout, signals: signalSessions, captures: nextCaptures, symbolicSessions, spaces: experienceSpaces })
-    }
+    const { capture } = next
+    if (capture) store.update(snapshot => ({ ...snapshot, captures: addCaptureProvenance(snapshot.captures, capture) }))
   }
-  const enterSelected = () => { if (selected) start(createInnerCaptureEncounter(selected.capture, selected.id, selected.symbolic)) }
   const enterMotif = (id: string) => {
     const motif = motifs.find(entry => entry.id === id)
     if (!motif) return
     setSelectedId(motif.id)
     start(createInnerCaptureEncounter(motif.capture, motif.id, motif.symbolic))
   }
+  const enterSelected = () => { if (selected) enterMotif(selected.id) }
   const backFromSpace = () => {
-    if (encounter) {
-      const session = createSymbolicSession(encounter)
-      const next = [session, ...symbolicSessions].slice(0, symbolicSessionCapacity)
-      setSymbolicSessions(next)
-      void saveLocalSnapshot({ motifs, relationships, field: fieldLayout, signals: signalSessions, captures, symbolicSessions: next, spaces: experienceSpaces })
-    }
+    if (encounter) recordEncounter(encounter)
     setEncounter(null)
     setView(selected ? 'field' : 'new')
   }
+  const addRevisit = (sourceId: string, input: RevisitInput, visited?: Encounter) => {
+    const entry = createRevisit(store.current().motifs, sourceId, input)
+    const accepted = store.update(snapshot => ({
+      ...snapshot,
+      motifs: [entry, ...snapshot.motifs],
+      field: attachFieldNode(snapshot.field, fieldNodeKey('motif', sourceId), fieldNodeKey('motif', entry.id)),
+      symbolicSessions: visited ? [createSymbolicSession({ ...visited, motifId: entry.id }), ...snapshot.symbolicSessions] : snapshot.symbolicSessions,
+    }))
+    if (accepted) setSelectedId(entry.id)
+    return accepted
+  }
   const saveSpaceRevision = () => {
-    if (!encounter?.motifId || !encounter.innerPlan) return
-    const source = motifs.find(entry => entry.id === encounter.motifId)
-    if (!source) return
+    if (!encounter?.motifId || !encounter.innerPlan || !motifs.some(entry => entry.id === encounter.motifId)) return
     const plan = encounter.innerPlan
     const symbolic = symbolicFromSpaceChanges({ format: plan.format, motifs: plan.motifs, figure: plan.figure }, encounter.agency ?? [])
-    const entry = createRevisit(motifs, source.id, { symbolic, note: t('从空间保存的调整') })
-    const next = [entry, ...motifs]
-    const nextField = attachFieldNode(fieldLayout, fieldNodeKey('motif', source.id), fieldNodeKey('motif', entry.id))
-    const session = createSymbolicSession({ ...encounter, motifId: entry.id })
-    const nextSessions = [session, ...symbolicSessions].slice(0, symbolicSessionCapacity)
-    setMotifs(next)
-    setFieldLayout(nextField)
-    setSymbolicSessions(nextSessions)
-    setSelectedId(entry.id)
+    if (!addRevisit(encounter.motifId, { symbolic, note: t('从空间保存的调整') }, encounter)) return
     setEncounter(null)
     setView('continuity')
-    persist(next, relationships, nextField, signalSessions, captures, nextSessions)
-  }
-  const persist = (nextMotifs: MotifEntry[], nextRelationships: RelationshipTrigger[], nextField = fieldLayout, nextSignals = signalSessions, nextCaptures = captures, nextSymbolicSessions = symbolicSessions, nextSpaces = experienceSpaces) => {
-    void saveLocalSnapshot({ motifs: nextMotifs, relationships: nextRelationships, field: nextField, signals: nextSignals, captures: nextCaptures, symbolicSessions: nextSymbolicSessions, spaces: nextSpaces })
   }
   const remember = (capture: Parameters<typeof createMotif>[0]['capture'], name: string, signals?: Parameters<typeof createMotif>[0]['signals']) => {
     const plan = innerPlanFromCapture(capture)
     const entry = createMotif({ capture, name, signals, symbolic: { format: plan.format, motifs: plan.motifs, figure: plan.figure } })
-    const next = [entry, ...motifs]
-    setMotifs(next)
-    setSelectedId(entry.id)
-    persist(next, relationships, fieldLayout, signalSessions)
+    if (store.update(snapshot => ({ ...snapshot, motifs: [entry, ...snapshot.motifs] }))) setSelectedId(entry.id)
   }
   const remove = (id: string) => {
-    const next = motifs.filter(motif => motif.id !== id)
-    setMotifs(next)
-    if (selectedId === id) setSelectedId(null)
-    const nextField = removeFieldNode(fieldLayout, fieldNodeKey('motif', id))
-    setFieldLayout(nextField)
-    persist(next, relationships, nextField, signalSessions)
+    store.update(snapshot => ({ ...snapshot, motifs: snapshot.motifs.filter(motif => motif.id !== id), field: removeFieldNode(snapshot.field, fieldNodeKey('motif', id)) }))
   }
   const addRelationship = (input: RelationshipInput) => {
-    const next = [createRelationshipTrigger(input), ...relationships]
-    setRelationships(next)
-    persist(motifs, next, fieldLayout, signalSessions)
-  }
-  const revisit = (sourceId: string, input: RevisitInput) => {
-    const entry = createRevisit(motifs, sourceId, input)
-    const next = [entry, ...motifs]
-    const nextField = attachFieldNode(fieldLayout, fieldNodeKey('motif', sourceId), fieldNodeKey('motif', entry.id))
-    setMotifs(next)
-    setFieldLayout(nextField)
-    setSelectedId(entry.id)
-    persist(next, relationships, nextField, signalSessions)
+    const entry = createRelationshipTrigger(input)
+    store.update(snapshot => ({ ...snapshot, relationships: [entry, ...snapshot.relationships] }))
   }
   const revisitRelationship = (sourceId: string, input: RelationshipRevisitInput) => {
-    const entry = createRelationshipRevisit(relationships, sourceId, input)
-    const next = [entry, ...relationships]
-    const nextField = attachFieldNode(fieldLayout, fieldNodeKey('relationship', sourceId), fieldNodeKey('relationship', entry.id))
-    setRelationships(next)
-    setFieldLayout(nextField)
-    persist(motifs, next, nextField, signalSessions)
+    const entry = createRelationshipRevisit(store.current().relationships, sourceId, input)
+    store.update(snapshot => ({
+      ...snapshot,
+      relationships: [entry, ...snapshot.relationships],
+      field: attachFieldNode(snapshot.field, fieldNodeKey('relationship', sourceId), fieldNodeKey('relationship', entry.id)),
+    }))
   }
   const removeRelationship = (id: string) => {
-    const next = relationships.filter(entry => entry.id !== id)
-    setRelationships(next)
-    const nextField = removeFieldNode(fieldLayout, fieldNodeKey('relationship', id))
-    setFieldLayout(nextField)
-    persist(motifs, next, nextField, signalSessions)
+    store.update(snapshot => ({ ...snapshot, relationships: snapshot.relationships.filter(entry => entry.id !== id), field: removeFieldNode(snapshot.field, fieldNodeKey('relationship', id)) }))
   }
-  const importSnapshot = (snapshot: LocalSnapshot) => {
-    setExperienceSpaces(snapshot.spaces ?? [])
-    setMotifs(snapshot.motifs)
-    setRelationships(snapshot.relationships)
-    setFieldLayout(snapshot.field ?? emptyFieldLayout())
-    setSignalSessions(snapshot.signals ?? [])
-    setCaptures(snapshot.captures ?? [])
-    setSymbolicSessions(snapshot.symbolicSessions ?? [])
-    setSelectedId(null)
-    void saveLocalSnapshot({ ...snapshot, field: snapshot.field ?? emptyFieldLayout(), signals: snapshot.signals ?? [], captures: snapshot.captures ?? [], symbolicSessions: snapshot.symbolicSessions ?? [] })
+  const updateFieldLayout = (change: (layout: FieldLayout) => FieldLayout) => {
+    store.update(snapshot => ({ ...snapshot, field: change(snapshot.field) }))
   }
-  const clearAll = () => {
-    setMotifs([])
-    setRelationships([])
-    setFieldLayout(emptyFieldLayout())
-    setSignalSessions([])
-    setCaptures([])
-    setSymbolicSessions([])
-    setExperienceSpaces([])
-    setSelectedId(null)
-    window.localStorage.removeItem(appLockStorageKey)
-    window.localStorage.removeItem('tacitweave.app-lock-lockout.v1')
-    setLockRecord(null)
-    setLocked(false)
-    setRecoveryNeeded(false)
-    clearActiveEncryption()
-    void clearLocalSnapshot()
-  }
-
-  const applySnapshot = (snapshot: LocalSnapshot) => {
-    setMotifs(snapshot.motifs)
-    setRelationships(snapshot.relationships)
-    setFieldLayout(snapshot.field ?? emptyFieldLayout())
-    setSignalSessions(snapshot.signals ?? [])
-    setCaptures(snapshot.captures ?? [])
-    setSymbolicSessions(snapshot.symbolicSessions ?? [])
-    setExperienceSpaces(snapshot.spaces ?? [])
-    setSelectedId(current => current && snapshot.motifs.some(motif => motif.id === current) ? current : null)
-  }
-
-  const currentSnapshot = (): LocalSnapshot => ({ motifs, relationships, field: fieldLayout, signals: signalSessions, captures, symbolicSessions, spaces: experienceSpaces })
-
-  const enableAppLock = async (pin: string) => {
-    const record = await createAppLockRecord(pin)
-    await enableLocalEncryption(currentSnapshot(), pin, record)
-    saveAppLockRecord(window.localStorage, record)
-    setLockRecord(record)
-    setLocked(true)
-  }
-
-  const disableAppLock = async (pin: string): Promise<boolean> => {
-    if (!lockRecord || !await verifyAppLock(pin, lockRecord)) return false
-    const restored = await disableLocalEncryption(pin, lockRecord, currentSnapshot())
-    applySnapshot(restored)
-    window.localStorage.removeItem(appLockStorageKey)
-    window.localStorage.removeItem('tacitweave.app-lock-lockout.v1')
-    setLockout({ failed: 0, blockedUntil: 0 })
-    setLockRecord(null)
-    setLocked(false)
-    return true
-  }
-
-  const unlockApp = async (pin: string): Promise<boolean> => {
-    if (lockoutRemainingMs(lockout) > 0) return false
-    if (!lockRecord) {
-      try {
-        const recovered = await recoverEncryptedSnapshot(pin)
-        saveAppLockRecord(window.localStorage, recovered.record)
-        setLockRecord(recovered.record)
-        applySnapshot(recovered.snapshot)
-        setRecoveryNeeded(false)
-        setLocked(false)
-        const reset = { failed: 0, blockedUntil: 0 }
-        saveLockout(window.localStorage, reset)
-        setLockout(reset)
-        return true
-      } catch {
-        const next = registerFailedAttempt(lockout)
-        saveLockout(window.localStorage, next)
-        setLockout(next)
-        return false
-      }
-    }
-    if (!await verifyAppLock(pin, lockRecord)) {
-      const next = registerFailedAttempt(lockout)
-      saveLockout(window.localStorage, next)
-      setLockout(next)
-      return false
-    }
-    try {
-      let snapshot = await unlockLocalSnapshot(pin, lockRecord)
-      if (!snapshot) {
-        snapshot = await loadLocalSnapshot()
-        await enableLocalEncryption(snapshot, pin, lockRecord)
-      }
-      const reset = { failed: 0, blockedUntil: 0 }
-      saveLockout(window.localStorage, reset)
-      setLockout(reset)
-      applySnapshot(snapshot)
-      setLocked(false)
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  const updateAutoLock = (value: number) => {
-    window.localStorage.setItem('tacitweave.autolock-ms', String(value))
-    setAutoLockMs(value)
-  }
-
-  const lockNow = () => {
-    clearActiveEncryption()
-    setLocked(true)
-  }
-
-  useEffect(() => {
-    if (lockRecord || typeof window === 'undefined') {
-      setRecoveryNeeded(false)
-      return
-    }
-    void hasEncryptedLocalState().then(present => setRecoveryNeeded(present))
-  }, [lockRecord])
-
-  useEffect(() => {
-    if (!lockRecord || locked || typeof window === 'undefined') return
-    const timeoutMs = Number.isFinite(autoLockMs) && autoLockMs >= 1_000 ? autoLockMs : 300_000
-    let timer = window.setTimeout(() => { clearActiveEncryption(); setLocked(true) }, timeoutMs)
-    const reset = () => { window.clearTimeout(timer); timer = window.setTimeout(() => { clearActiveEncryption(); setLocked(true) }, timeoutMs) }
-    for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const) window.addEventListener(event, reset, { passive: true })
-    return () => { window.clearTimeout(timer); for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const) window.removeEventListener(event, reset) }
-  }, [autoLockMs, lockRecord, locked])
-
-  const resetAppLock = () => {
-    if (!confirm(t('忘记 PIN 会删除本机数据并解除应用锁。继续？'))) return
-    window.localStorage.removeItem(appLockStorageKey)
-    setLockRecord(null)
-    setLocked(false)
-    clearAll()
-  }
-
-  const updateFieldLayout = (next: FieldLayout) => {
-    setFieldLayout(next)
-    void saveLocalSnapshot({ motifs, relationships, field: next, signals: signalSessions, captures, symbolicSessions, spaces: experienceSpaces })
-  }
-
   const recordSignalSession = (session: SignalSession) => {
-    const next = [session, ...signalSessions].slice(0, 100)
-    setSignalSessions(next)
-    void saveLocalSnapshot({ motifs, relationships, field: fieldLayout, signals: next, captures, symbolicSessions, spaces: experienceSpaces })
+    store.update(snapshot => ({ ...snapshot, signals: [session, ...snapshot.signals] }))
   }
-
-  const retractCapture = (captureId: string) => {
-    const next = removeCaptureProvenance(captures, captureId)
-    setCaptures(next)
-    void saveLocalSnapshot({ motifs, relationships, field: fieldLayout, signals: signalSessions, captures: next, symbolicSessions, spaces: experienceSpaces })
-  }
-
-  const retractSymbolicSession = (id: string) => {
-    const next = removeSymbolicSession(symbolicSessions, id)
-    setSymbolicSessions(next)
-    void saveLocalSnapshot({ motifs, relationships, field: fieldLayout, signals: signalSessions, captures, symbolicSessions: next, spaces: experienceSpaces })
-  }
-
   const retractSignalSession = (id: string) => {
-    const next = removeSignalSession(signalSessions, id)
-    setSignalSessions(next)
-    void saveLocalSnapshot({ motifs, relationships, field: fieldLayout, signals: next, captures, symbolicSessions, spaces: experienceSpaces })
+    store.update(snapshot => ({ ...snapshot, signals: removeSignalSession(snapshot.signals, id) }))
+  }
+  const retractCapture = (captureId: string) => {
+    store.update(snapshot => ({ ...snapshot, captures: removeCaptureProvenance(snapshot.captures, captureId) }))
+  }
+  const retractSymbolicSession = (id: string) => {
+    store.update(snapshot => ({ ...snapshot, symbolicSessions: removeSymbolicSession(snapshot.symbolicSessions, id) }))
   }
 
   const loadDemo = () => {
@@ -447,16 +283,15 @@ export function DesktopShell() {
       [fieldNodeKey('motif', demoMotifs[0].id)]: { x: 0.34, y: 0.38 },
       [fieldNodeKey('motif', demoMotifs[1].id)]: { x: 0.68, y: 0.68 },
       [fieldNodeKey('relationship', demoRelationship.id)]: { x: 0.46, y: 0.7 },
-    }, links: [] as FieldLayout['links'] }
+    } }
     const linked = addFieldLink(addFieldLink(layout, fieldNodeKey('motif', demoMotifs[0].id), fieldNodeKey('motif', demoMotifs[1].id)), fieldNodeKey('motif', demoMotifs[1].id), fieldNodeKey('relationship', demoRelationship.id))
-    setMotifs(demoMotifs)
-    setRelationships([demoRelationship])
-    setFieldLayout(linked)
+    if (snapshotHasData(store.current())) return
+    store.update(snapshot => ({ ...snapshot, motifs: demoMotifs, relationships: [demoRelationship], field: linked }))
     setSelectedId(demoMotifs[0].id)
     setFieldLens('relations')
-    persist(demoMotifs, [demoRelationship], linked, signalSessions)
   }
 
+  const hasNotice = state.save.kind === 'failed' || state.rejected !== null || state.leftovers.length > 0 || state.snapshot.quarantine.length > 0
   const navView = view === 'motif' || view === 'space' ? 'field' : view === 'research' ? 'settings' : view
 
   const topTabs = view === 'field'
@@ -504,15 +339,16 @@ export function DesktopShell() {
           <div className="workspace-tabs" {...(topTabs.length ? { role: 'tablist' } : {})}>
             {topTabs.length
               ? topTabs.map(tab => <button key={tab.id} role="tab" aria-selected={tab.active} className={tab.active ? 'active' : ''} onClick={tab.onClick}>{tab.label}</button>)
-              : <span className="top-label">{view === 'space' ? (encounter?.innerPlan?.format === 'space' || encounter?.innerPlan?.format === 'open' ? '空间' : '相遇') : view === 'research' ? t('研究工具') : t(navItems.find(item => item.id === navView)?.label ?? '')}</span>}
+              : <span className="top-label">{view === 'space' ? (encounter?.innerPlan?.format === 'space' || encounter?.innerPlan?.format === 'open' ? t('空间') : t('相遇')) : view === 'research' ? t('研究工具') : t(navItems.find(item => item.id === navView)?.label ?? '')}</span>}
           </div>
           <div className="ui-controls">
-            {lockRecord && <button className="ui-toggle" onClick={lockNow} aria-label={t('立即锁定')} title={t('立即锁定')}>🔒</button>}
+            {state.mode === 'vault' && <button className="ui-toggle" onClick={() => void store.lock()} aria-label={t('立即锁定')} title={t('立即锁定')}>🔒</button>}
             <button className="ui-toggle" onClick={toggleTheme} aria-label={theme === 'dark' ? t('切换到浅色') : t('切换到深色')} title={theme === 'dark' ? t('切换到浅色') : t('切换到深色')}>{theme === 'dark' ? '☀' : '☾'}</button>
             <button className="lang-toggle" onClick={() => setLang(lang === 'en' ? 'zh' : 'en')}>{lang === 'en' ? '中文' : 'EN'}</button>
           </div>
           <span className="workspace-path">{view === 'space' ? t('内在景观') : view === 'motif' ? (selected?.name || t('未命名')) : t('本地研究原型')}</span>
         </div>
+        {hasNotice && <Suspense fallback={null}><StorageNotices store={store} state={state} onSettings={() => setView('settings')} /></Suspense>}
         <div className="workspace-scroll">
           {view === 'space' && encounter
             ? <div className="scene-workspace">
@@ -521,28 +357,28 @@ export function DesktopShell() {
               <div className="scene-footer"><span>{t('不解释、不诊断；离开随时可用。')}</span><button className="quiet-button" onClick={() => setReplay(value => value + 1)}>{t('重新进入')}</button></div>
             </div>
             : <>
-              {view === 'field' && <Suspense fallback={<div className="field-empty"><p>{t('正在加载场域…')}</p></div>}><FieldView motifs={visibleMotifs} relationships={visibleRelationships} selectedId={selectedId} lens={fieldLens} range={fieldRange} layout={fieldLayout} onChange={updateFieldLayout} onSelect={openMotif} onNew={openNew} onDemo={loadDemo} onRangeChange={setFieldRange} /></Suspense>}
+              {view === 'field' && <Suspense fallback={<div className="field-empty"><p>{t('正在加载场域…')}</p></div>}><FieldView motifs={visibleMotifs} relationships={visibleRelationships} hiddenByRange={motifs.length + relationships.length > 0} selectedId={selectedId} lens={fieldLens} range={fieldRange} layout={fieldLayout} onChange={updateFieldLayout} onSelect={openMotif} onNew={openNew} onDemo={snapshotHasData(state.snapshot) ? undefined : loadDemo} onRangeChange={setFieldRange} /></Suspense>}
               {(view === 'new' || view === 'motif') && <>
                 {view === 'new' && <WorkspaceHeader eyebrow={t('内在工作台')} title={t('先感觉，不用急着命名。')} meta={t('从身体、意象与关系开始；不解释，也不替你下结论。')} action={<span className="status-pill">{t('本地研究原型')}</span>} />}
                 {view === 'new' && (textMode
                   ? <div className="capture-wrap"><Suspense fallback={null}><InnerEntry onStart={start} /></Suspense></div>
                   : <div className="capture-wrap"><Suspense fallback={null}><SomaticEntry onStart={start} onRemember={remember} /></Suspense></div>)}
                 {view === 'motif' && selected && <Suspense fallback={null}><MotifDetail motif={selected} tab={detailTab} setTab={setDetailTab} onEnter={enterSelected} onStart={start} /></Suspense>}
-                {view === 'motif' && !selected && <div className="empty-state"><h2>{t('这个片段不在了')}</h2><p>{t('它可能已被删除。可以从左侧新建一个片段。')}</p><button className="primary-button" onClick={openNew}>新建片段</button></div>}
+                {view === 'motif' && !selected && <div className="empty-state"><h2>{t('这个片段不在了')}</h2><p>{t('它可能已被删除。可以从左侧新建一个片段。')}</p><button className="primary-button" onClick={openNew}>{t('新建片段')}</button></div>}
               </>}
               {view === 'explore' && <>
-                <Suspense fallback={<div className="field-empty"><p>{t('正在打开探索空间…')}</p></div>}><ExplorationView spaces={experienceSpaces} onChange={next => { setExperienceSpaces(next); persist(motifs, relationships, fieldLayout, signalSessions, captures, symbolicSessions, next) }} /></Suspense>
+                <Suspense fallback={<div className="field-empty"><p>{t('正在打开探索空间…')}</p></div>}><ExplorationView spaces={spaces} onChange={next => { store.update(snapshot => ({ ...snapshot, spaces: next })) }} /></Suspense>
               </>}
               {view === 'journal' && <>
                 <WorkspaceHeader eyebrow={t('本机片段日记')} title={t('反复出现的东西，先放在一起。')} meta={t('不推断因果，只做并列、回看与导出。')} />
-                <Suspense fallback={null}><MotifJournal entries={motifs} onRemove={remove} onClear={() => { setMotifs([]); setSelectedId(null); persist([], relationships) }} /></Suspense>
+                <Suspense fallback={null}><MotifJournal entries={motifs} onRemove={remove} onClear={() => { store.update(snapshot => ({ ...snapshot, motifs: [], field: snapshot.motifs.reduce((layout, motif) => removeFieldNode(layout, fieldNodeKey('motif', motif.id)), snapshot.field) })) }} /></Suspense>
               </>}
               {view === 'continuity' && <>
-                <Suspense fallback={null}><ContinuityView motifs={motifs} sessions={symbolicSessions} focusId={selectedId} onRevisit={revisit} onOpen={openMotif} onEnter={enterMotif} onNew={openNew} /></Suspense>
+                <Suspense fallback={null}><ContinuityView motifs={motifs} sessions={symbolicSessions} focusId={selectedId} onRevisit={addRevisit} onOpen={openMotif} onEnter={enterMotif} onNew={openNew} /></Suspense>
               </>}
               {view === 'relationship' && <>
                 <WorkspaceHeader eyebrow={t('关系瞬间')} title={t('只画你自己的地图。')} meta={t('不推断对方，不做匹配，也不把关系变成评分。')} />
-                <Suspense fallback={null}><RelationshipJournal entries={relationships} onAdd={addRelationship} onRevisit={revisitRelationship} onRemove={removeRelationship} onClear={() => { setRelationships([]); persist(motifs, []) }} /></Suspense>
+                <Suspense fallback={null}><RelationshipJournal entries={relationships} onAdd={addRelationship} onRevisit={revisitRelationship} onRemove={removeRelationship} onClear={() => { store.update(snapshot => ({ ...snapshot, relationships: [], field: snapshot.relationships.reduce((layout, entry) => removeFieldNode(layout, fieldNodeKey('relationship', entry.id)), snapshot.field) })) }} /></Suspense>
               </>}
               {view === 'research' && <>
                 <WorkspaceHeader eyebrow={t('研究工具')} title={t('可选信号')} meta={t('模拟数据和设备桥接都明确标注；没有真实神经数据。')} action={<button type="button" className="quiet-button" onClick={() => setView('settings')}>← {t('返回设置')}</button>} />
@@ -567,9 +403,9 @@ export function DesktopShell() {
                   <p className="muted">{t('许可')}：{t('GNU Affero 通用公共许可证第 3 版或更高版本')}</p>
                   <div className="actions"><a className="quiet" href={sourceUrl} target="_blank" rel="noreferrer">{t('查看源码')}</a></div>
                 </div>
-                <Suspense fallback={null}><UpdatePanel currentVersion={host?.app_version ?? '0.1.3'} /></Suspense>
-                <Suspense fallback={null}><AppLockSettings enabled={Boolean(lockRecord)} autoLockMs={autoLockMs} onAutoLockChange={updateAutoLock} onEnable={enableAppLock} onDisable={disableAppLock} onLock={lockNow} /></Suspense>
-                <Suspense fallback={null}><LocalDataPanel snapshot={{ motifs, relationships, field: fieldLayout, signals: signalSessions, captures, symbolicSessions, spaces: experienceSpaces }} onImport={importSnapshot} onClear={clearAll} onRetractSignal={retractSignalSession} onRetractCapture={retractCapture} onRetractSymbolic={retractSymbolicSession} /></Suspense>
+                <Suspense fallback={null}><UpdatePanel hostVersion={host?.app_version ?? null} /></Suspense>
+                <Suspense fallback={null}><AppLockSettings store={store} enabled={state.mode === 'vault'} autoLockMs={autoLockMs} onAutoLockChange={onAutoLockChange} /></Suspense>
+                <Suspense fallback={null}><LocalDataPanel snapshot={state.snapshot} onImport={async next => { if (!store.update(() => completeSnapshot(next))) throw new Error('import_rejected'); await store.save() }} onClear={onClear} onRetractSignal={retractSignalSession} onRetractCapture={retractCapture} onRetractSymbolic={retractSymbolicSession} /></Suspense>
               </>}
             </>}
         </div>
@@ -590,7 +426,6 @@ export function DesktopShell() {
         </aside>
         : <ContextPanel motif={selected} encounter={encounter} onEnter={enterSelected} onBack={backFromSpace} onDetail={() => setView('motif')} />}
     </div>
-    {(locked && lockRecord) || recoveryNeeded ? <Suspense fallback={<div className="lock-overlay" />}><LockScreen onUnlock={unlockApp} onForgot={resetAppLock} blockedUntil={lockout.blockedUntil} /></Suspense> : null}
   </div>
 
 }

@@ -1,0 +1,617 @@
+// SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The only writer of persistent state. Each transition is one IMMEDIATE
+//! transaction guarded by a generation number. See security/CRYPTO-ARCHITECTURE.md.
+use crate::files::{self, Locations};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::{
+    sync::{Mutex, MutexGuard},
+    time::Duration,
+};
+
+const DATABASE_SCHEMA_VERSION: i64 = 3;
+const ENVELOPE_FORMAT: &str = "tacitweave-envelope";
+const ENVELOPE_VERSION: u64 = 2;
+/// The one encrypted format that v0.1.5 and earlier stored in `local_state`.
+const LEGACY_FORMAT: &str = "encrypted-local-state-v1";
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// The same plaintext limit as `cryptoPolicy.maxPlaintextBytes`.
+pub const MAX_PLAINTEXT_BYTES: usize = 32 * 1024 * 1024;
+/// Base64 of the largest ciphertext, plus room for the envelope header.
+pub const MAX_ENVELOPE_BYTES: usize = (MAX_PLAINTEXT_BYTES + 16).div_ceil(3) * 4 + 64 * 1024;
+
+const BUSY: &str = "database_busy";
+/// Set in the transaction that creates the vault and removed once no plaintext
+/// copy is left, so that an interrupted clean-up is resumed.
+const PENDING_CLEANUP: &str = "pending_cleanup";
+
+/// Row key, snapshot field, and whether the value is an array.
+const COLLECTIONS: [(&str, &str, bool); 7] = [
+    ("motifs", "motifs", true),
+    ("relationships", "relationships", true),
+    ("field", "field", false),
+    ("signals", "signals", true),
+    ("captures", "captures", true),
+    ("symbolic_sessions", "symbolicSessions", true),
+    ("experience_spaces", "spaces", true),
+];
+
+#[derive(Debug, Serialize, PartialEq, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    Empty,
+    Plain,
+    Vault,
+    LegacyEncrypted,
+    Conflict,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedState {
+    pub generation: i64,
+    pub mode: Mode,
+    /// Present whenever there are plaintext rows, also in `conflict`.
+    pub snapshot: Option<Value>,
+    /// The stored text, unparsed: the frontend decides whether it can read it.
+    pub envelope: Option<String>,
+    pub legacy_encrypted: Option<String>,
+    /// Rows that `snapshot` and `legacyEncrypted` do not represent.
+    pub unreadable_keys: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Generation {
+    pub generation: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Cleaned {
+    pub generation: i64,
+    pub leftovers: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EnvelopeHead {
+    format: String,
+    version: u64,
+    vault_id: String,
+    key_epoch: u64,
+    revision: u64,
+}
+
+pub fn db_error(error: rusqlite::Error) -> String {
+    match error.sqlite_error_code() {
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => BUSY.into(),
+        Some(ErrorCode::DiskFull) => "disk_full".into(),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
+            format!("database_corrupt: {error}")
+        }
+        _ => format!("database_error: {error}"),
+    }
+}
+
+/// None for anything this build does not understand.
+fn envelope_head(text: &str) -> Option<EnvelopeHead> {
+    let head: EnvelopeHead = serde_json::from_str(text).ok()?;
+    let counter = |value: u64| (1..=MAX_SAFE_INTEGER).contains(&value);
+    (head.format == ENVELOPE_FORMAT
+        && head.version == ENVELOPE_VERSION
+        && !head.vault_id.is_empty()
+        && counter(head.key_epoch)
+        && counter(head.revision))
+    .then_some(head)
+}
+
+fn is_known_legacy(text: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Head {
+        version: String,
+    }
+    serde_json::from_str::<Head>(text).is_ok_and(|head| head.version == LEGACY_FORMAT)
+}
+
+fn is_valid_collection(value: &Value, is_array: bool) -> bool {
+    if is_array {
+        return value.is_array();
+    }
+    value.get("version").and_then(Value::as_str) == Some("field-layout-v1")
+        && value.get("positions").is_some_and(Value::is_object)
+        && value.get("links").is_some_and(Value::is_array)
+}
+
+fn empty_collection(is_array: bool) -> Value {
+    if is_array {
+        json!([])
+    } else {
+        json!({ "version": "field-layout-v1", "positions": {}, "links": [] })
+    }
+}
+
+fn snapshot_rows(snapshot: &Value) -> Result<Vec<(&'static str, String)>, String> {
+    let mut rows = Vec::new();
+    let mut size = 0;
+    for (key, name, is_array) in COLLECTIONS {
+        let required = matches!(key, "motifs" | "relationships");
+        let text = match snapshot.get(name) {
+            Some(value) if is_valid_collection(value, is_array) => value.to_string(),
+            None if !required => empty_collection(is_array).to_string(),
+            _ => return Err(format!("invalid_{key}")),
+        };
+        size += text.len();
+        rows.push((key, text));
+    }
+    if size > MAX_PLAINTEXT_BYTES {
+        return Err("payload_too_large".into());
+    }
+    Ok(rows)
+}
+
+fn configure(connection: &Connection) -> Result<(), String> {
+    connection
+        .busy_timeout(Duration::from_secs(5))
+        .map_err(db_error)?;
+    // fullfsync only has an effect on macOS, where fsync does not reach the medium.
+    connection
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE;
+             PRAGMA synchronous = FULL;
+             PRAGMA fullfsync = ON;
+             PRAGMA secure_delete = ON;",
+        )
+        .map_err(db_error)
+}
+
+fn create_schema(connection: &mut Connection) -> Result<(), String> {
+    let transaction = immediate(connection)?;
+    transaction
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS local_meta (
+               key TEXT PRIMARY KEY,
+               value TEXT NOT NULL,
+               updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );
+             CREATE TABLE IF NOT EXISTS local_state (
+               key TEXT PRIMARY KEY,
+               value TEXT NOT NULL,
+               updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );
+             CREATE TABLE IF NOT EXISTS vault_state (
+               id INTEGER PRIMARY KEY CHECK (id = 1),
+               generation INTEGER NOT NULL,
+               envelope TEXT,
+               updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+             );
+             INSERT OR IGNORE INTO vault_state (id, generation) VALUES (1, 0);",
+        )
+        .map_err(db_error)?;
+    transaction
+        .execute(
+            "INSERT INTO local_meta (key, value) VALUES ('schema_version', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+             WHERE CAST(value AS INTEGER) < CAST(excluded.value AS INTEGER)",
+            [DATABASE_SCHEMA_VERSION.to_string()],
+        )
+        .map_err(db_error)?;
+    transaction.commit().map_err(db_error)
+}
+
+fn open(locations: &Locations) -> Result<Connection, String> {
+    files::prepare_directory(locations)?;
+    let _lock = files::startup_lock(locations)?;
+    files::import_legacy_database(locations)?;
+    files::create_database_file(&locations.database())?;
+    let mut connection = Connection::open(locations.database()).map_err(db_error)?;
+    configure(&connection)?;
+    create_schema(&mut connection)?;
+    finish_cleanup(&connection, locations);
+    Ok(connection)
+}
+
+fn immediate(connection: &mut Connection) -> Result<Transaction<'_>, String> {
+    connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)
+}
+
+fn read_vault(connection: &Connection) -> Result<(i64, Option<String>), String> {
+    connection
+        .query_row(
+            "SELECT generation, envelope FROM vault_state WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(db_error)
+}
+
+fn load(connection: &mut Connection) -> Result<LoadedState, String> {
+    // One read transaction, so that both tables are seen at the same generation.
+    let transaction = connection.transaction().map_err(db_error)?;
+    let (generation, envelope) = read_vault(&transaction)?;
+    let mut snapshot = Map::new();
+    let mut has_plaintext = false;
+    let mut has_legacy = false;
+    let mut legacy_encrypted = None;
+    let mut unreadable_keys = Vec::new();
+    {
+        let mut statement = transaction
+            .prepare("SELECT CAST(key AS TEXT), value FROM local_state ORDER BY key")
+            .map_err(db_error)?;
+        let mut rows = statement.query([]).map_err(db_error)?;
+        while let Some(row) = rows.next().map_err(db_error)? {
+            let key: String = row.get(0).map_err(db_error)?;
+            let text = row.get_ref(1).map_err(db_error)?.as_str().ok();
+            if key == "encrypted" {
+                has_legacy = true;
+                legacy_encrypted = text.map(str::to_string);
+                if text.is_none() {
+                    unreadable_keys.push(key);
+                }
+                continue;
+            }
+            has_plaintext = true;
+            let collection = COLLECTIONS.iter().find(|(row_key, ..)| *row_key == key);
+            let value = collection.and_then(|(_, name, is_array)| {
+                serde_json::from_str::<Value>(text?)
+                    .ok()
+                    .filter(|value| is_valid_collection(value, *is_array))
+                    .map(|value| (*name, value))
+            });
+            match value {
+                Some((name, value)) => {
+                    snapshot.insert(name.into(), value);
+                }
+                None => unreadable_keys.push(key),
+            }
+        }
+    }
+    for (_, name, is_array) in COLLECTIONS {
+        snapshot
+            .entry(name)
+            .or_insert_with(|| empty_collection(is_array));
+    }
+    let mode = match (envelope.is_some(), has_plaintext, has_legacy) {
+        (true, false, false) => Mode::Vault,
+        (true, ..) => Mode::Conflict,
+        // v0.1.5 wrote the ciphertext before it deleted the plaintext, so if a
+        // crash left both, the ciphertext is the newer one.
+        (false, _, true) => Mode::LegacyEncrypted,
+        (false, true, false) => Mode::Plain,
+        (false, false, false) => Mode::Empty,
+    };
+    Ok(LoadedState {
+        generation,
+        mode,
+        snapshot: has_plaintext.then_some(Value::Object(snapshot)),
+        envelope,
+        legacy_encrypted,
+        unreadable_keys,
+    })
+}
+
+struct Stored {
+    generation: i64,
+    envelope: Option<EnvelopeHead>,
+    has_plaintext: bool,
+    has_legacy: bool,
+}
+
+/// The checks shared by both commits. Ciphertext this build cannot identify is
+/// never replaced; only `clear_state` may remove it.
+fn check_stored(
+    transaction: &Transaction<'_>,
+    expected_generation: i64,
+    resolve_conflict: bool,
+) -> Result<Stored, String> {
+    let (generation, envelope) = read_vault(transaction)?;
+    if generation != expected_generation {
+        return Err("generation_conflict".into());
+    }
+    let envelope = envelope
+        .map(|text| envelope_head(&text).ok_or("unsupported_envelope"))
+        .transpose()?;
+    let legacy: Option<Option<String>> = transaction
+        .query_row(
+            "SELECT value FROM local_state WHERE key = 'encrypted'",
+            [],
+            |row| Ok(row.get_ref(0)?.as_str().ok().map(str::to_string)),
+        )
+        .optional()
+        .map_err(db_error)?;
+    if let Some(text) = &legacy
+        && !text.as_deref().is_some_and(is_known_legacy)
+    {
+        return Err("unsupported_envelope".into());
+    }
+    let has_plaintext: bool = transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM local_state WHERE key <> 'encrypted')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if envelope.is_some() && (has_plaintext || legacy.is_some()) && !resolve_conflict {
+        return Err("state_conflict".into());
+    }
+    Ok(Stored {
+        generation,
+        envelope,
+        has_plaintext,
+        has_legacy: legacy.is_some(),
+    })
+}
+
+fn store_vault(
+    transaction: &Transaction<'_>,
+    generation: i64,
+    envelope: Option<&str>,
+) -> Result<(), String> {
+    let changed = transaction
+        .execute(
+            "UPDATE vault_state SET generation = ?1, envelope = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
+            (generation, envelope),
+        )
+        .map_err(db_error)?;
+    if changed != 1 {
+        return Err("database_error: vault_state row missing".into());
+    }
+    Ok(())
+}
+
+fn commit_plain(
+    connection: &mut Connection,
+    expected_generation: i64,
+    snapshot: &Value,
+    leave_vault: bool,
+    resolve_conflict: bool,
+) -> Result<i64, String> {
+    let rows = snapshot_rows(snapshot)?;
+    let transaction = immediate(connection)?;
+    let stored = check_stored(&transaction, expected_generation, resolve_conflict)?;
+    if (stored.envelope.is_some() || stored.has_legacy) && !leave_vault {
+        return Err("vault_present".into());
+    }
+    transaction
+        .execute("DELETE FROM local_state WHERE key = 'encrypted'", [])
+        .map_err(db_error)?;
+    for (key, value) in &rows {
+        transaction
+            .execute(
+                "INSERT INTO local_state (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
+                (key, value),
+            )
+            .map_err(db_error)?;
+    }
+    let generation = stored.generation + 1;
+    store_vault(&transaction, generation, None)?;
+    transaction.commit().map_err(db_error)?;
+    Ok(generation)
+}
+
+fn commit_vault(
+    connection: &mut Connection,
+    expected_generation: i64,
+    envelope: &str,
+    resolve_conflict: bool,
+) -> Result<i64, String> {
+    if envelope.len() > MAX_ENVELOPE_BYTES {
+        return Err("payload_too_large".into());
+    }
+    let next = envelope_head(envelope).ok_or("invalid_envelope")?;
+    let transaction = immediate(connection)?;
+    let stored = check_stored(&transaction, expected_generation, resolve_conflict)?;
+    if let Some(current) = &stored.envelope
+        && current.vault_id == next.vault_id
+        && (next.revision <= current.revision || next.key_epoch < current.key_epoch)
+    {
+        return Err("revision_rollback".into());
+    }
+    if stored.envelope.is_none() || stored.has_plaintext || stored.has_legacy {
+        set_pending_cleanup(&transaction, "vacuum")?;
+    }
+    transaction
+        .execute("DELETE FROM local_state", [])
+        .map_err(db_error)?;
+    let generation = stored.generation + 1;
+    store_vault(&transaction, generation, Some(envelope))?;
+    transaction.commit().map_err(db_error)?;
+    Ok(generation)
+}
+
+fn set_pending_cleanup(connection: &Connection, step: &str) -> Result<(), String> {
+    connection
+        .execute(
+            "INSERT INTO local_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
+            (PENDING_CLEANUP, step),
+        )
+        .map(drop)
+        .map_err(db_error)
+}
+
+/// Runs after the vault is committed, and again at the next start or save until
+/// nothing is left. Failure is reported, never fatal: the records are already safe.
+fn finish_cleanup(connection: &Connection, locations: &Locations) -> Vec<String> {
+    let step: Option<String> = connection
+        .query_row(
+            "SELECT value FROM local_meta WHERE key = ?1",
+            [PENDING_CLEANUP],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap_or_else(|error| {
+            eprintln!("could not read the clean-up state: {error}");
+            None
+        });
+    let Some(step) = step else {
+        return Vec::new();
+    };
+    let mut leftovers = Vec::new();
+    if step == "vacuum" {
+        let vacuumed = connection
+            .execute_batch("VACUUM")
+            .map_err(db_error)
+            .and_then(|()| set_pending_cleanup(connection, "files"));
+        if let Err(error) = vacuumed {
+            eprintln!("could not compact the database: {error}");
+            leftovers.push(locations.database().to_string_lossy().into_owned());
+        }
+    }
+    if let Err(error) = files::disable_legacy_import(locations) {
+        eprintln!("could not disable the legacy import: {error}");
+    }
+    leftovers.extend(files::remove_old_copies(locations));
+    if leftovers.is_empty()
+        && let Err(error) =
+            connection.execute("DELETE FROM local_meta WHERE key = ?1", [PENDING_CLEANUP])
+    {
+        eprintln!("could not finish the clean-up: {error}");
+    }
+    leftovers
+}
+
+fn clear_rows(connection: &mut Connection) -> Result<i64, String> {
+    let transaction = immediate(connection)?;
+    let (generation, _) = read_vault(&transaction)?;
+    transaction
+        .execute("DELETE FROM local_state", [])
+        .map_err(db_error)?;
+    transaction
+        .execute("DELETE FROM local_meta WHERE key = ?1", [PENDING_CLEANUP])
+        .map_err(db_error)?;
+    store_vault(&transaction, generation + 1, None)?;
+    transaction.commit().map_err(db_error)?;
+    Ok(generation + 1)
+}
+
+pub struct Store {
+    pub locations: Locations,
+    /// None until the database could be opened. Each command tries again, so a
+    /// failure at start-up reaches the user as an error, not as an empty app.
+    connection: Mutex<Option<Connection>>,
+}
+
+impl Store {
+    pub fn new(locations: Locations) -> Self {
+        Self {
+            locations,
+            connection: Mutex::new(None),
+        }
+    }
+
+    fn guard(&self) -> Result<MutexGuard<'_, Option<Connection>>, String> {
+        self.connection
+            .lock()
+            .map_err(|_| "database_error: poisoned lock".into())
+    }
+
+    fn opened<'a>(&self, slot: &'a mut Option<Connection>) -> Result<&'a mut Connection, String> {
+        if slot.is_none() {
+            *slot = Some(open(&self.locations)?);
+        }
+        slot.as_mut().ok_or_else(|| "database_error".into())
+    }
+
+    pub fn with<T>(
+        &self,
+        run: impl FnOnce(&mut Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        run(self.opened(&mut *self.guard()?)?)
+    }
+
+    pub fn load(&self) -> Result<LoadedState, String> {
+        self.with(load)
+    }
+
+    pub fn commit_plain(
+        &self,
+        expected_generation: i64,
+        snapshot: &Value,
+        leave_vault: bool,
+        resolve_conflict: bool,
+    ) -> Result<Generation, String> {
+        self.with(|connection| {
+            commit_plain(
+                connection,
+                expected_generation,
+                snapshot,
+                leave_vault,
+                resolve_conflict,
+            )
+            .map(|generation| Generation { generation })
+        })
+    }
+
+    pub fn commit_vault(
+        &self,
+        expected_generation: i64,
+        envelope: &str,
+        resolve_conflict: bool,
+    ) -> Result<Cleaned, String> {
+        self.with(|connection| {
+            let generation =
+                commit_vault(connection, expected_generation, envelope, resolve_conflict)?;
+            Ok(Cleaned {
+                generation,
+                leftovers: finish_cleanup(connection, &self.locations),
+            })
+        })
+    }
+
+    /// Tries every location even if one fails; `leftovers` is the result of
+    /// looking again afterwards.
+    pub fn clear(&self) -> Result<Cleaned, String> {
+        let mut slot = self.guard()?;
+        // First, so that an interrupted clear cannot be followed by a new import.
+        // It also lets the database open after a failed migration.
+        files::prepare_directory(&self.locations)?;
+        if let Err(error) = files::disable_legacy_import(&self.locations) {
+            eprintln!("could not disable the legacy import: {error}");
+        }
+        let database = self.locations.database().to_string_lossy().into_owned();
+        let mut leftovers = Vec::new();
+        let cleared = self.opened(&mut slot).and_then(clear_rows);
+        let generation = match cleared {
+            Ok(generation) => {
+                if let Some(connection) = slot.as_ref()
+                    && let Err(error) = connection.execute_batch("VACUUM")
+                {
+                    eprintln!("could not compact the database: {error}");
+                    leftovers.push(database);
+                }
+                generation
+            }
+            Err(error) if error == BUSY => {
+                leftovers.push(database);
+                slot.as_ref()
+                    .and_then(|connection| read_vault(connection).ok())
+                    .map_or(0, |(generation, _)| generation)
+            }
+            Err(error) => {
+                eprintln!("replacing an unusable database: {error}");
+                let previous = slot
+                    .take()
+                    .and_then(|connection| read_vault(&connection).ok())
+                    .map_or(0, |(generation, _)| generation);
+                leftovers.extend(files::remove_database(&self.locations));
+                if leftovers.is_empty() {
+                    let connection = self.opened(&mut slot)?;
+                    let transaction = immediate(connection)?;
+                    store_vault(&transaction, previous + 1, None)?;
+                    transaction.commit().map_err(db_error)?;
+                }
+                previous + 1
+            }
+        };
+        leftovers.extend(files::remove_old_copies(&self.locations));
+        Ok(Cleaned {
+            generation,
+            leftovers,
+        })
+    }
+}

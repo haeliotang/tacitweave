@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { signalKinds } from './bci3-packet'
 import type { SignalKind } from './signal-source'
 
 export interface ReplaySample {
@@ -16,8 +17,6 @@ export interface ReplayPacket {
   dropped: boolean
 }
 
-const kinds = new Set<SignalKind>(['heart_rate', 'eda', 'breath_phase', 'voice_energy', 'body_event', 'imagery_event', 'relationship_event'])
-
 /** Parse a JSONL recording of bridge samples; invalid lines are rejected, not guessed. */
 export function parseReplaySamples(text: string): { samples: ReplaySample[]; rejected: number } {
   const samples: ReplaySample[] = []
@@ -28,7 +27,7 @@ export function parseReplaySamples(text: string): { samples: ReplaySample[]; rej
       const value: unknown = JSON.parse(line)
       if (!value || typeof value !== 'object') { rejected++; continue }
       const record = value as Partial<ReplaySample>
-      if (!Number.isInteger(record.tMs) || (record.tMs ?? -1) < 0 || typeof record.kind !== 'string' || !kinds.has(record.kind as SignalKind)) { rejected++; continue }
+      if (!Number.isInteger(record.tMs) || (record.tMs ?? -1) < 0 || typeof record.kind !== 'string' || !signalKinds.includes(record.kind as SignalKind)) { rejected++; continue }
       if (record.value !== undefined && (typeof record.value !== 'number' || !Number.isFinite(record.value))) { rejected++; continue }
       samples.push({
         tMs: record.tMs!,

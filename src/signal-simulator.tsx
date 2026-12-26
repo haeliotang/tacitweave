@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { grantLocalSignalConsent } from './somatic-signal'
 import { SimulatedSignalSource, summarizeTimeline, traceToTimeline, type SignalSample, type SignalTimeline } from './signal-source'
+import { exportFile } from './export-file'
 import { useLanguage } from './i18n'
 import { createSignalSession, type SignalSession } from './signal-session'
 
@@ -13,9 +14,12 @@ export function SignalSimulator({ onSession, onRetract }: { onSession?: (session
   const [samples, setSamples] = useState<SignalSample[]>([])
   const [timeline, setTimeline] = useState<SignalTimeline | null>(null)
   const [lastSession, setLastSession] = useState<SignalSession | null>(null)
+  const [message, setMessage] = useState('')
   const source = useRef<SimulatedSignalSource | null>(null)
   const timeout = useRef<number | null>(null)
   const unsubscribe = useRef<(() => void) | null>(null)
+  const latestOnSession = useRef(onSession)
+  useEffect(() => { latestOnSession.current = onSession })
 
   const stop = () => {
     if (timeout.current !== null) { window.clearTimeout(timeout.current); timeout.current = null }
@@ -28,7 +32,7 @@ export function SignalSimulator({ onSession, onRetract }: { onSession?: (session
       setTimeline(nextTimeline)
       const session = createSignalSession(nextTimeline)
       setLastSession(session)
-      onSession?.(session)
+      latestOnSession.current?.(session)
     } catch { /* already stopped */ }
     source.current = null
     setRunning(false)
@@ -43,6 +47,7 @@ export function SignalSimulator({ onSession, onRetract }: { onSession?: (session
     setSamples([])
     setTimeline(null)
     setLastSession(null)
+    setMessage('')
     unsubscribe.current = next.subscribe(sample => setSamples(current => [...current, sample]))
     next.start(grantLocalSignalConsent())
     setRunning(true)
@@ -61,15 +66,12 @@ export function SignalSimulator({ onSession, onRetract }: { onSession?: (session
     setSamples([])
   }
 
-  const exportTimeline = () => {
+  const exportTimeline = async () => {
     if (!timeline) return
-    const blob = new Blob([JSON.stringify(timeline, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'tacitweave-simulated-timeline.json'
-    link.click()
-    URL.revokeObjectURL(url)
+    try {
+      const path = await exportFile('tacitweave-simulated-timeline.json', JSON.stringify(timeline, null, 2))
+      setMessage(path ? `${t('已导出')}: ${path}` : t('已导出'))
+    } catch { setMessage(t('导出失败')) }
   }
 
   return <section className="signal-lab" aria-labelledby="signal-lab-title">
@@ -79,13 +81,14 @@ export function SignalSimulator({ onSession, onRetract }: { onSession?: (session
     <div className="actions">
       <button type="button" disabled={!consent || running} onClick={start}>{t('运行 15 秒模拟')}</button>
       <button type="button" className="quiet" disabled={!running} onClick={stop}>{t('停止')}</button>
-      {timeline && <button type="button" className="quiet" onClick={exportTimeline}>{t('导出时间轴 JSON')}</button>}
+      {timeline && <button type="button" className="quiet" onClick={() => void exportTimeline()}>{t('导出时间轴 JSON')}</button>}
       {lastSession && <button type="button" className="quiet" onClick={retract}>{t('撤回本次信号摘要')}</button>}
     </div>
     <div className="signal-readout">
       <span>{t('心率模拟')} {heart?.value ?? '—'} bpm</span>
       <span>{t('EDA 模拟')} {eda?.value ?? '—'} uS</span>
       <span>{running ? `${t('采样中')} · ${samples.length}` : timeline ? `${t('已停止')} · ${summary?.sampleCount ?? 0} ${t('个样本')}` : t('未开始')}</span>
+      {message && <span role="status">{message}</span>}
     </div>
     {summary && <p className="note">{t('时长')} {summary.durationSec}s · {t('来源')} {timeline?.sources.join(', ')} · {summary.simulated ? t('模拟') : t('真实')} · {t('仅本地')}</p>}
   </section>
