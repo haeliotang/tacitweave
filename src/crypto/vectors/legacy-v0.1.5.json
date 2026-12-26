@@ -1,0 +1,41 @@
+{
+  "note": "Synthetic test vector. The secrets are public and protect nothing.",
+  "state": {
+    "secret": "2468",
+    "payload": {
+      "version": "encrypted-local-state-v1",
+      "salt": "tSNsWZ934ak152zz3Ocl/g==",
+      "iterations": 120000,
+      "iv": "S3w3+mEvux3U2gIO",
+      "ciphertext": "bmkqiGKcr2HbiX9Jc6aGWSy5/k5lF+SANUP6D8o45F7R+9DKNFADnP/pYm94sZcrbdpBCchRBSGx+Ew9oBc5DpJTMzrogXK8iF3q32zoAqQ8a2cDePeEbvH8gSogB9toyqITwEBBxcoPhpiDQuq1en/84ocQdq/L3i6X9BlzDASkXtnISNbLqKo6k5A3T7bFqGaJMTRLfzSj/0VewzJrWOEgiZPhnQgYtB6aVEnJSRntmlrzx/WkaPzZIe0uyo8LprxsZ1sU+1PBpGxmiitvfQQ="
+    }
+  },
+  "backup": {
+    "secret": "synthetic backup passphrase",
+    "payload": {
+      "format": "tacitweave-encrypted-backup-v1",
+      "salt": "3324+5tr6kYcMnGx/nYWpA==",
+      "iterations": 120000,
+      "iv": "81TnkPrM5NBt/MaS",
+      "ciphertext": "iuMOWNkJJM9L9uKgULc8Y6g4u87qSRMYIJZzn0fksDTG613dhX4od5eSgxj4WB8XsTHbALsJx+4VEkkYwyDr0q9MFGe+6EQUKIgZkdKbbLZpwLKW00Q9a3lhQHBi8L3a3S9eUcOfewm++4QUKgiYf5Q0f6e29csmkHl9FOvrOe4FsHCaWt1zomifXI1l0KVfceAke08BNG+ebrJIfKQjDWVlU2xdaTL07KgDoi7hvzaZP38Uqgy3TLDNpWJGMCnw4LENeyJSNITsok02n3FphwvFfvjsYqq1QsQl7oATEfIv23006Uta+VGYAToen/xypZgxbkJNNakOimYeqkXBto6aR051F2hIJyZUUp1sSB+1BFTb6aE="
+    }
+  },
+  "snapshot": {
+    "motifs": [],
+    "relationships": [],
+    "field": {
+      "version": "field-layout-v1",
+      "positions": {
+        "motif:synthetic": {
+          "x": 0.25,
+          "y": 0.5
+        }
+      },
+      "links": []
+    },
+    "signals": [],
+    "captures": [],
+    "symbolicSessions": [],
+    "spaces": []
+  }
+}

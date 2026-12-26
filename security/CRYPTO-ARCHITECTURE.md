@@ -1,0 +1,56 @@
+<!--
+SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
+SPDX-License-Identifier: CC-BY-4.0
+-->
+# 密码学架构
+
+## 1. 分层
+
+```text
+UI ─ src/local-store.ts（状态机、串行队列、代际检查）─ src/crypto/index.ts
+                    │                                    ├ policy.ts   允许哪些套件与参数
+                    │                                    ├ envelope.ts 信封 v2、密钥槽
+                    │                                    ├ legacy.ts   v0.1.5 格式，只读
+                    │                                    └ provider.ts 唯一调用原语的位置
+                    └ Rust 宿主：单事务状态切换，不接触口令与密钥
+```
+
+存储内容只能声明套件名；能否使用由 `policy.ts` 决定。未知套件、版本、密钥槽一律报 `unsupported`，并且**不得覆盖原始数据**。
+
+## 2. 信封 v2（`tacitweave-envelope`）
+
+```text
+口令 ─Argon2id─┐
+               ├─HKDF─> 槽密钥 + 承诺值 ─AES-256-GCM─> 随机 256 位数据密钥
+恢复密钥 ──────┘
+数据密钥 ─HKDF─> 内容密钥 ─AES-256-GCM─> 载荷
+```
+
+- 上下文编码：`JSON.stringify(["tacitweave", 2, 标签, ...标量])` 的 UTF-8。
+- 槽 AAD：套件、用途、vaultId、keyEpoch、槽类型、盐、KDF 参数。
+- 载荷 AAD：套件、用途、vaultId、keyEpoch、revision、全部槽的摘要。
+- 承诺值用于区分“口令错误”和“数据损坏”，并弥补 GCM 不承诺密钥的限制。
+- 换口令即轮换：新数据密钥、新恢复密钥、`keyEpoch + 1`；`vaultId` 不变。
+- `scripts/envelope-reference.mjs` 是只用 `node:crypto` 的独立实现，用于交叉验证和脱离应用的恢复。
+
+## 3. 宿主接口（SQLite）
+
+`vault_state(id=1, generation, envelope)` 是新表。v0.1.5 会删除 `local_state` 里不认识的密文行，因此信封不放在那里；明文仍在 `local_state`。
+
+| 命令 | 参数 | 行为 |
+| --- | --- | --- |
+| `load_state` | – | 返回 `{ generation, mode, snapshot, envelope, legacyEncrypted, unreadableKeys }`；`mode` 为 `empty`、`plain`、`vault`、`legacy-encrypted`、`conflict`。任何错误都报错，不返回空。 |
+| `commit_plain` | `expectedGeneration, snapshot, leaveVault` | 单个 IMMEDIATE 事务。存在信封或旧密文时，只有 `leaveVault=true` 才允许，并在同一事务内删除密文。 |
+| `commit_vault` | `expectedGeneration, envelope` | 单个 IMMEDIATE 事务写信封并删除全部明文行与旧密文。同一 `vaultId` 的 `revision` 必须增大、`keyEpoch` 不得减小。首次进入加密时 VACUUM 并清理旧目录与 `local-files`。返回 `{ generation, leftovers }`。 |
+| `clear_state` | – | 逐处删除并核对，返回 `{ generation, leftovers }`；`leftovers` 非空即未完全删除。 |
+| `write_export` | `name, contents` | 以 0600、不覆盖的方式写入“下载”目录，返回实际路径。 |
+
+代际不符返回 `generation_conflict`；调用方必须重新读取，不得强行写入。
+
+## 4. 设备桥协议 `tacitweave-bridge-2`
+
+共享 token（256 位随机）从不上线。双方各出 32 字节随机数，经 HKDF-SHA256 派生分向密钥，用 HMAC-SHA256 相互证明；认证后的每一帧带递增序号和 MAC。只提供认证与完整性，不提供回环通道的机密性。
+
+## 5. 发布签名
+
+清单（文件名、大小、SHA-256、提交、版本）由 Ed25519 **与** ML-DSA-65 同时签名，两者都有效才接受。信任文件列出发布者身份、密钥代次与状态；更换密钥的声明由离线的 SLH-DSA-SHA2-128s 恢复根授权，它不依赖格假设。私钥由维护者离线保管；没有受信密钥时，验证必须失败。

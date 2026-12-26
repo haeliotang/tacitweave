@@ -46,6 +46,7 @@
     "qol:hrv-check": "tsx scripts/qol-hrv-check.ts"
   },
   "dependencies": {
+    "@noble/hashes": "2.5.1",
     "@tauri-apps/api": "^2.12.4",
     "@vitejs/plugin-react": "^5.0.0",
     "react": "^19.1.0",

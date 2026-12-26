@@ -1,0 +1,44 @@
+{
+  "note": "Synthetic test vector. The secrets are public and protect nothing.",
+  "passphrase": "合成口令 vector ﬁ 1",
+  "recoveryKey": "Q411-HBRD-ND8G-P845-J2ZQ-6A2D-90EE-5MC6-BKDF-HP5R-6K51-KJ9W-SQ12-VGMZ",
+  "value": {
+    "text": "合成数据 synthetic é",
+    "n": 1
+  },
+  "envelope": {
+    "format": "tacitweave-envelope",
+    "version": 2,
+    "suite": "TW-A256GCM-HKDFSHA256-ARGON2ID-1",
+    "purpose": "local-vault",
+    "vaultId": "d2cdb71c2f0955b0d69ded01d2ca26cf",
+    "keyEpoch": 1,
+    "revision": 2,
+    "slots": [
+      {
+        "kind": "passphrase",
+        "salt": "Nm7aCp93QWcZYzLy07DsDA==",
+        "kdf": {
+          "name": "argon2id",
+          "memoryKiB": 65536,
+          "passes": 3,
+          "lanes": 1
+        },
+        "commitment": "jkjDa971Otkj4qKO5E+blbnPE0PvneCppbR6ceiaMf8=",
+        "iv": "+vYVgvAldFF99Uia",
+        "wrappedKey": "pAZFFWB84Dh2JvqxgLUzT79q91snDLti8eU3XuLiURKA2f/BS+GVaRhNqjNY7f0Y"
+      },
+      {
+        "kind": "recovery",
+        "salt": "4nVp/XtzuhHV/b4AfdPgFg==",
+        "commitment": "POD7rroOg5lbd//3hmRsL4sDt6RS0g6y/VtgQT5Ji6Q=",
+        "iv": "cN6BLAy2Qq+fDne3",
+        "wrappedKey": "PAaTsz1xvEw0gDB68RsUQXWxxfrXk+1fKMaqK8ghiIoSnScPSWRwC/BXsb3gC8fy"
+      }
+    ],
+    "payload": {
+      "iv": "EtL9kscMZAPu6QG3",
+      "ciphertext": "cn78MGdVyBcOSRWY2L4CB9mGqGJdhItYOFg3K/Y/IHIiq3GjRYUoqAQRVC4ShRhzOY4VqjHZJhxkJA=="
+    }
+  }
+}
