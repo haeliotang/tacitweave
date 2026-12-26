@@ -73,7 +73,7 @@ gh release edit v0.2.0 --draft=false   # 先更新说明中的签名状态
 ### 轮换与泄露
 
 - 例行轮换：`introduce` 新代次，再 `retire` 旧代次。旧发布需用 `--allow-retired` 验证。
-- 发布私钥泄露：`revoke` 该代次，`introduce` 新代次，提交信任文件，用新代次重新签名仍受支持的发布。被撤销代次的全部签名从此无效，包括泄露前的。
+- 发布私钥泄露：`revoke` 该代次，`introduce` 新代次，提交信任文件，用新代次重新签名仍受支持的发布：下载全部文件，删除其中的 `RELEASE-MANIFEST.json` 与 `RELEASE-SIGNATURES.json`，再按上一节重新执行 `manifest`、`sign`、`verify`，最后用 `gh release upload --clobber` 只替换这两个文件。若仓库启用了不可变发布，则无法替换，须发布新版本。被撤销代次的全部签名从此无效，包括泄露前的。
 - 恢复根泄露或丢失：没有自动恢复。只能在公告后更换信任文件的根，并让用户通过其他渠道核对新指纹。
 
 ## macOS Developer ID
@@ -82,7 +82,7 @@ gh release edit v0.2.0 --draft=false   # 先更新说明中的签名状态
 
 - Apple Developer Program
 - Developer ID Application 证书
-- 公证账号或 App Store Connect API key
+- 公证账号（Apple ID 与 app 专用密码；脚本不支持 App Store Connect API key）
 
 Tauri 构建所需环境变量（按 CI secret 注入）：
 
@@ -93,7 +93,6 @@ APPLE_SIGNING_IDENTITY
 APPLE_ID
 APPLE_PASSWORD
 APPLE_TEAM_ID
-# 或 APPLE_API_ISSUER / APPLE_API_KEY / APPLE_API_KEY_PATH
 ```
 
 之后：

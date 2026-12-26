@@ -10,7 +10,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, Transactio
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
@@ -86,6 +86,8 @@ pub enum Remnants {
     Traces,
     /// Nothing was deleted from it.
     Records,
+    /// The same, because the database is a link: its target is not deleted.
+    Linked,
 }
 
 #[derive(Debug, Serialize)]
@@ -288,7 +290,9 @@ fn open(locations: &Locations) -> Result<Opened, String> {
     if may_import {
         legacy::import(&mut connection, &databases)?;
     }
-    legacy::verify(&connection, &databases)?;
+    if read_vault(&connection)?.1.is_none() {
+        legacy::verify(&connection, &databases)?;
+    }
     let survey = legacy::survey(&connection, locations, &databases)?;
     let mut opened = Opened {
         connection,
@@ -497,6 +501,7 @@ fn commit_plain(
 
 fn commit_vault(
     connection: &mut Connection,
+    locations: &Locations,
     expected_generation: i64,
     envelope: &str,
     resolve_conflict: bool,
@@ -505,6 +510,10 @@ fn commit_vault(
         return Err("payload_too_large".into());
     }
     let next = envelope_head(envelope).ok_or("invalid_envelope")?;
+    let databases = match read_vault(connection)? {
+        (_, None) => legacy::read_all(locations),
+        _ => Vec::new(),
+    };
     let transaction = immediate(connection)?;
     let stored = check_stored(&transaction, expected_generation, resolve_conflict)?;
     if let Some(current) = &stored.envelope
@@ -512,6 +521,10 @@ fn commit_vault(
         && (next.revision <= current.revision || next.key_epoch < current.key_epoch)
     {
         return Err("revision_rollback".into());
+    }
+    if stored.envelope.is_none() {
+        // Against the rows that this vault replaces, not those of the last start.
+        legacy::verify(&transaction, &databases)?;
     }
     if stored.envelope.is_none() || stored.has_plaintext || stored.has_legacy {
         set_meta(&transaction, PENDING_CLEANUP, "vacuum")?;
@@ -540,14 +553,7 @@ pub fn set_meta(connection: &Connection, key: &str, value: &str) -> Result<(), S
 /// nothing is left. Failure is reported, never fatal: the records are already safe.
 fn finish_cleanup(opened: &mut Opened, locations: &Locations) {
     let connection = &opened.connection;
-    let step: rusqlite::Result<Option<String>> = connection
-        .query_row(
-            "SELECT value FROM local_meta WHERE key = ?1",
-            [PENDING_CLEANUP],
-            |row| row.get(0),
-        )
-        .optional();
-    let step = match step {
+    let step = match pending_step(connection) {
         Ok(step) => step,
         Err(error) => {
             // What was reported before still holds.
@@ -591,6 +597,51 @@ fn finish_cleanup(opened: &mut Opened, locations: &Locations) {
     {
         eprintln!("could not finish the clean-up: {error}");
     }
+}
+
+/// Another instance may have changed the database or the old places meanwhile.
+/// Deletes nothing.
+fn refresh(opened: &mut Opened, locations: &Locations) {
+    let connection = &opened.connection;
+    let databases = legacy::read_all(locations);
+    let current = read_vault(connection)
+        .and_then(|(_, envelope)| match envelope {
+            Some(_) => Ok(()),
+            None => legacy::verify(connection, &databases),
+        })
+        .and_then(|()| {
+            Ok((
+                legacy::survey(connection, locations, &databases)?,
+                pending_step(connection)?,
+            ))
+        });
+    match current {
+        Ok((survey, step)) => {
+            opened.unimported = describe_all(&survey.kept);
+            opened
+                .leftovers
+                .retain(|path| files::is_present(Path::new(path)));
+            opened.remnants = match step.as_deref() {
+                Some("vacuum") => Remnants::Traces,
+                _ => Remnants::None,
+            };
+        }
+        Err(error) => {
+            eprintln!("could not check the old copies: {error}");
+            opened.unimported = locations.occupied_old_places();
+        }
+    }
+}
+
+fn pending_step(connection: &Connection) -> Result<Option<String>, String> {
+    connection
+        .query_row(
+            "SELECT value FROM local_meta WHERE key = ?1",
+            [PENDING_CLEANUP],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_error)
 }
 
 fn forget_cleanup(connection: &Connection) -> Result<(), String> {
@@ -654,7 +705,11 @@ impl Store {
 
     pub fn load(&self) -> Result<LoadedState, String> {
         let mut slot = self.guard()?;
+        let is_open = slot.is_some();
         let opened = self.open(&mut slot)?;
+        if is_open {
+            refresh(opened, &self.locations);
+        }
         Ok(LoadedState {
             unimported: opened.unimported.clone(),
             leftovers: opened.leftovers.clone(),
@@ -692,6 +747,7 @@ impl Store {
         let opened = self.open(&mut slot)?;
         let generation = commit_vault(
             &mut opened.connection,
+            &self.locations,
             expected_generation,
             envelope,
             resolve_conflict,
@@ -716,7 +772,6 @@ impl Store {
             eprintln!("could not disable the legacy import: {error}");
         }
         let mut remnants = Remnants::None;
-        let mut linked = None;
         let cleared = self
             .open(&mut slot)
             .and_then(|opened| clear_rows(&mut opened.connection));
@@ -746,10 +801,11 @@ impl Store {
                     .take()
                     .and_then(|opened| read_vault(&opened.connection).ok())
                     .map_or(0, |(generation, _)| generation);
-                // Only the link goes: its target may lie outside the old places.
-                linked = files::unlink(&self.locations.database());
                 let database = files::database_files(&self.locations.database());
-                if !files::remove_all(&database).is_empty() {
+                if database.iter().any(|path| files::is_link(path)) {
+                    // Without the link nothing would lead to the records in its target.
+                    remnants = Remnants::Linked;
+                } else if !files::remove_all(&database).is_empty() {
                     remnants = Remnants::Records;
                 } else {
                     let connection = &mut self.open(&mut slot)?.connection;
@@ -767,17 +823,14 @@ impl Store {
             .flat_map(|place| files::with_contents(&place))
             .filter(|path| !self.locations.is_current(path))
             .collect::<Vec<_>>();
-        let mut leftovers = files::remove_all(&old_places);
-        if let Some(target) = linked.filter(|target| files::is_present(target)) {
-            leftovers.push(files::describe(&target));
-        }
+        let leftovers = files::remove_all(&old_places);
         if let Some(opened) = slot.as_mut() {
             // As after a restart. New files may appear in these places, so the
             // choice to delete is not remembered.
             opened.unimported = self.locations.occupied_old_places();
             opened.leftovers.clear();
-            // After `Records` nothing changed there.
-            if remnants != Remnants::Records {
+            // After these nothing changed there.
+            if !matches!(remnants, Remnants::Records | Remnants::Linked) {
                 opened.remnants = remnants;
             }
         }

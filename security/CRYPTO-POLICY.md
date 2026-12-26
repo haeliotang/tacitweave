@@ -24,6 +24,7 @@ SPDX-License-Identifier: CC-BY-4.0
 | 桥认证 | HMAC-SHA256 | approved | FIPS 198-1 |
 | 摘要 | SHA-256 | approved | FIPS 180-4 |
 | 发布签名 | Ed25519 **与** ML-DSA-65 | approved，缺一不可 | RFC 8032、FIPS 204 |
+| 自动更新包签名 | Ed25519 + BLAKE2b-512（minisign） | 仅工具，更新未启用；不抗量子 | 格式由 Tauri 规定 |
 | 发布恢复根 | SLH-DSA-SHA2-128s | approved，仅授权换钥 | FIPS 205 |
 | 离线发布私钥（含恢复根）的 PEM 文件 | PBES2：PBKDF2-HMAC-SHA256 2048 次 + AES-256-CBC | approved，仅限此用途 | RFC 8018；Node.js 导出 PEM 时不能提高迭代次数，也没有认证模式。派生弱，因此必须用随机口令，并存放在加密介质上。`keygen` 默认拒绝写出未加密的私钥，只有显式给出 `--allow-unencrypted`（仅限测试密钥）才会写出，见[发布签名](../docs/release-signing.md) |
 | v0.1.5 旧格式 | PBKDF2-SHA256 12 万次 + AES-256-GCM | decrypt-only | – |
@@ -37,7 +38,7 @@ SPDX-License-Identifier: CC-BY-4.0
 4. 随机源失败即中止，不得退回其他来源。
 5. 认证失败的数据不进入解析，不触发写入。
 6. 加密失败不得改存明文。
-7. 口令和私钥不写日志，不进命令行参数，不进 Git。
+7. 用户口令、设备桥 token 和发布私钥不写日志，不进命令行参数，不进 Git。例外：Apple 的 `notarytool` 与 `security` 通过参数接收 Apple 凭据，只应在单用户电脑或一次性 CI 环境中运行。
 8. 不自行实现原语。
 
 ## 更换算法

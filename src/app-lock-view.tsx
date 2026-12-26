@@ -92,9 +92,14 @@ function useRemaining(store: LocalStore, attempt: unknown) {
 }
 
 /** What earlier versions left on disk; empty where there is no host to ask. */
-const oldPlaces = async () => (await getHostInfo())?.old_places ?? []
+export const oldPlaces = async () => (await getHostInfo())?.old_places ?? []
 
 const Paths = ({ paths }: { paths: string[] }) => <ul>{paths.map(path => <li key={path}><code>{path}</code></li>)}</ul>
+
+export function OldPlacesWarning({ places }: { places: string[] }) {
+  const { t } = useLanguage()
+  return places.length > 0 && <><p>{t('旧版本留下的这些数据也会一并删除。应用导出的文件不包含它们；需要保留时，请先取消并自行复制：')}</p><Paths paths={places} /></>
+}
 
 /** Actions that stay possible while the records cannot be opened. */
 function RawActions({ store, onClear }: { store: LocalStore; onClear: () => void }) {
@@ -114,7 +119,7 @@ function RawActions({ store, onClear }: { store: LocalStore; onClear: () => void
     const places = await oldPlaces()
     const body = <>
       <p>{t('没有口令和恢复密钥时，已删除的数据无法恢复。建议先导出原始数据。')}</p>
-      {places.length > 0 && <><p>{t('旧版本留下的这些数据也会一并删除。导出的原始数据不包含它们；需要保留时，请先取消并自行复制：')}</p><Paths paths={places} /></>}
+      <OldPlacesWarning places={places} />
     </>
     if (await ask({ title: t('删除本机全部数据？此操作不可撤销。'), body, confirm: t('确认删除'), danger: true })) onClear()
   }

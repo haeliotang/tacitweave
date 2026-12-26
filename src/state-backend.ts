@@ -8,7 +8,7 @@ import type { StorageLike } from './storage-migration'
  * records are gone from it, but it was not compacted, so parts of old content may
  * be left; this is tried again. `records`: nothing was deleted from it.
  */
-export type Remnants = 'none' | 'traces' | 'records'
+export type Remnants = 'none' | 'traces' | 'records' | 'linked'
 
 /** What is left beside the stored records, as far as the host knows. */
 export interface Residue {

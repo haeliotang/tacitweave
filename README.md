@@ -500,7 +500,7 @@ describe an unsigned local build as signed or notarized.
 - [`docs/inner/`](docs/inner/) — formats, v0–v3 and capture boundaries.
 - [`docs/vision/`](docs/vision/) — BCI landscape, BCI-1/2/3, LSM/relationship path.
 - [`scripts/bci3-bridge.ts`](scripts/bci3-bridge.ts) — local WebSocket bridge with mutual authentication.
-- [`src/crypto/`](src/crypto/) — envelope, policy and the only module that calls crypto primitives.
+- [`src/crypto/`](src/crypto/) — envelope, policy, and the only application code that encrypts or decrypts.
 - [`scripts/envelope-reference.mjs`](scripts/envelope-reference.mjs) — independent reader for vaults and backups.
 - [`docs/desktop-shell.md`](docs/desktop-shell.md) — desktop shell, SQLite and signing.
 

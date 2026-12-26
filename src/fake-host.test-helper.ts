@@ -41,7 +41,7 @@ export class FakeHost {
   vacuumFails = false
   private needsVacuum = false
   /** Another program holds the database, so that deleting the records fails. */
-  clearFails = false
+  clearFails: boolean | 'linked' = false
   /** An old database that cannot be read while the current one never had a row. */
   failedImport: string | null = null
   /** Old locations with something that is not in the database; the host looks again when it cleans up. */
@@ -84,7 +84,7 @@ export class FakeHost {
         this.unimported = []
         this.reported = []
         this.failedImport = null
-        if (this.clearFails) return { generation: this.generation, leftovers: this.leftovers, unimported: [], remnants: 'records' }
+        if (this.clearFails) return { generation: this.generation, leftovers: this.leftovers, unimported: [], remnants: this.clearFails === 'linked' ? 'linked' : 'records' }
         this.rows.clear()
         this.envelope = null
         this.generation += 1

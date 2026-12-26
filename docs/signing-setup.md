@@ -93,15 +93,7 @@ gh secret set APPLE_TEAM_ID --env release-signing
 openssl rand -hex 32 | gh secret set KEYCHAIN_PASSWORD --env release-signing
 ```
 
-### App Store Connect API key 替代方案
-
-如果不想用 Apple ID 密码，可以在 App Store Connect 创建 API key，然后使用：
-
-- `APPLE_API_ISSUER`
-- `APPLE_API_KEY`
-- `APPLE_API_KEY_PATH`
-
-把 `.p8` 作为 secret 内容在 CI 临时写入文件，再把路径赋给 `APPLE_API_KEY_PATH`。具体变量名以当前 Tauri 版本为准；参考官方 macOS 文档。
+脚本和工作流目前不支持 App Store Connect API key。
 
 ## 4. macOS CI 需要做什么
 

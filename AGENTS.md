@@ -9,7 +9,7 @@ SPDX-License-Identifier: CC-BY-4.0
 ## 密码学
 
 - 先读 [架构](security/CRYPTO-ARCHITECTURE.md)、[策略](security/CRYPTO-POLICY.md)、[威胁模型](security/THREAT-MODEL.md) 和 [决策 0001](docs/decisions/0001-crypto-agility.md)。
-- 应用代码只从 `src/crypto`（或 `src/crypto/bridge-auth`）导入；只有 `provider.ts` 调用原语。
+- 应用代码只从 `src/crypto`（或 `src/crypto/bridge-auth`）导入；只有 `provider.ts` 调用原语；`legacy.ts` 例外，只解密 v0.1.5 数据。
 - 不实现密码学原语，不自创密钥组合方式。
 - 未知格式、版本或算法：拒绝，并保留原始字节。
 - 先确认新数据已写入，再删除旧数据；状态切换放在一个事务里。

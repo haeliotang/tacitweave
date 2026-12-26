@@ -11,8 +11,9 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, ToSql,
     types::{ToSqlOutput, Type, ValueRef},
 };
+use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     time::Duration,
@@ -219,27 +220,55 @@ pub fn import(connection: &mut Connection, databases: &[Database]) -> Result<(),
     transaction.commit().map_err(db_error)
 }
 
-/// Remembers every database whose records are all in the current one, because
-/// they can no longer be compared once the vault is created.
-pub fn verify(connection: &Connection, databases: &[Database]) -> Result<(), String> {
-    let mut verified = read_verified(connection)?;
-    let unknown = databases
-        .iter()
-        .filter(|database| !database.is_verified(&verified))
-        .filter_map(|database| Some((&database.path, database.rows.as_ref().ok()?)))
-        .collect::<Vec<_>>();
-    if unknown.is_empty() {
-        return Ok(());
+/// Whether the current row still has every entry of the old one. An entry with the
+/// same id counts, because the user may have edited it here; a missing one does not.
+fn is_covered(old: &(Cell, Cell), current: &Rows) -> bool {
+    if is_empty_row(&old.0, &old.1) || current.contains(old) {
+        return true;
     }
-    let current = read_rows(connection)?;
-    let before = verified.clone();
-    for (path, rows) in unknown {
-        let is_covered = |row: &(Cell, Cell)| is_empty_row(&row.0, &row.1) || current.contains(row);
-        if rows.iter().all(is_covered) {
-            verified.insert(files::describe(path), fingerprint(rows));
+    let entries = |cell: &Cell| -> Option<Vec<Value>> {
+        match serde_json::from_slice(&cell.bytes).ok()? {
+            Value::Array(entries) => Some(entries),
+            // The layout: positions are not records, links are.
+            Value::Object(mut layout) => match layout.remove("links")? {
+                Value::Array(links) => Some(links),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let id = |entry: &Value| {
+        ["id", "captureId"]
+            .iter()
+            .find_map(|name| entry.get(name)?.as_str().map(String::from))
+    };
+    let Some(new) = current.iter().find(|row| row.0 == old.0) else {
+        return false;
+    };
+    let (Some(old), Some(new)) = (entries(&old.1), entries(&new.1)) else {
+        return false;
+    };
+    let ids = new.iter().filter_map(id).collect::<BTreeSet<_>>();
+    old.iter()
+        .all(|entry| new.contains(entry) || id(entry).is_some_and(|id| ids.contains(&id)))
+}
+
+/// Remembers every database whose records are all in the current one, because
+/// they can no longer be compared once the vault is created. Replaces earlier
+/// results: the current rows may have lost records since. Not for a vault.
+pub fn verify(connection: &Connection, databases: &[Database]) -> Result<(), String> {
+    let mut verified = BTreeMap::new();
+    if !databases.is_empty() {
+        let current = read_rows(connection)?;
+        for database in databases {
+            if let Ok(rows) = &database.rows
+                && rows.iter().all(|row| is_covered(row, &current))
+            {
+                verified.insert(files::describe(&database.path), fingerprint(rows));
+            }
         }
     }
-    if verified == before {
+    if verified == read_verified(connection)? {
         return Ok(());
     }
     write_verified(connection, &verified)

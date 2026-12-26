@@ -689,7 +689,7 @@ export class LocalStore {
       } catch { /* checked below */ }
       leftovers.push(...Object.keys(rawOldWebState(storage)))
       await this.loadNow()
-      if (!leftovers.length && !(this.snapshot && !snapshotHasData(this.snapshot))) remnants = 'records'
+      if (!leftovers.length && !(this.snapshot && !snapshotHasData(this.snapshot)) && remnants !== 'linked') remnants = 'records'
       return { leftovers, remnants }
     })
   }

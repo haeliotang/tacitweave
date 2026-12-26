@@ -132,12 +132,32 @@ test('desktop: the current database is never named as something to delete', asyn
   await expectAccessible(page)
   expect(chinese(await outcome.innerText())).toEqual([])
   await expect(page.getByRole('heading', { name: 'App locked' })).toBeVisible()
+  await outcome.getByRole('button', { name: 'Close' }).click()
+  host.clearFails = 'linked'
+  await deleteAll()
+  await expect(outcome).toContainText('the database is a link')
+  expect(chinese(await outcome.innerText())).toEqual([])
   host.clearFails = false
   await outcome.getByRole('button', { name: 'Close' }).click()
   await deleteAll()
   await expect(outcome).toContainText('fragments may remain in the database file')
   await expect(outcome).not.toContainText('tacitweave.db')
   expect(chinese(await outcome.innerText())).toEqual([])
+})
+
+test('desktop: deleting everything from the settings names the old places first', async ({ page }) => {
+  const host = await useDesktopHost(page)
+  host.unimported = ['/data/local-files']
+  await loadDemo(page)
+  await openSettings(page)
+  await page.getByRole('button', { name: 'Delete all local data' }).click()
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog).toContainText('/data/local-files')
+  await expect(dialog).toContainText('cancel and copy it yourself first')
+  await expectAccessible(page)
+  expect(chinese(await dialog.innerText())).toEqual([])
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(host.unimported).toEqual(['/data/local-files'])
 })
 
 test('desktop: the lock settings do not claim that everything is encrypted while old plaintext is left', async ({ page }) => {
@@ -283,7 +303,17 @@ test('a visit that ends because another tab saved is there after unlocking', asy
   await unlock(page)
   await expectOpen(page)
   await page.getByRole('button', { name: /Continuity$/ }).click()
-  await expect(page.getByText(/1 sessions/)).toBeVisible()
+  // Which demo fragment comes first depends on the millisecond it was created in.
+  const trails = page.getByRole('complementary', { name: 'Experience trails' }).getByRole('button')
+  await expect(trails).toHaveCount(2)
+  const found: number[] = []
+  for (const trail of await trails.all()) {
+    const name = (await trail.innerText()).split('\n')[0]
+    await trail.click()
+    await expect(page.getByRole('heading', { name, level: 2 })).toBeVisible()
+    found.push(await page.getByText(/1 sessions/).count())
+  }
+  expect(found.sort()).toEqual([0, 1])
   expect(await storageDump(page)).not.toContain('approach')
 })
 

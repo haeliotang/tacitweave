@@ -139,16 +139,6 @@ pub fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
 }
 
-/// Removes a link, not its target, and returns the target.
-pub fn unlink(path: &Path) -> Option<PathBuf> {
-    let target = is_link(path).then(|| resolve(path))?;
-    if let Err(error) = fs::remove_file(path) {
-        eprintln!("could not remove {}: {error}", path.display());
-        return None;
-    }
-    Some(target)
-}
-
 /// Whether there is anything but directories and `known` files. What cannot be
 /// read counts as a file, and so does a link.
 pub fn holds_files(path: &Path, known: &[PathBuf]) -> bool {

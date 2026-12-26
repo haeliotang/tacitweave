@@ -1445,35 +1445,122 @@ fn an_incomplete_clear_does_not_condemn_files_that_appear_later() {
     assert!(web.exists() && export.exists() && blocked.join("old.txt").exists());
 }
 
+/// Removing the link would hide the records in its target from the user.
 #[cfg(unix)]
 #[test]
-fn clear_replaces_a_link_to_a_damaged_database() {
+fn clear_leaves_a_linked_database_that_cannot_be_opened() {
     use std::os::unix::fs::symlink;
-    for in_old_place in [true, false] {
+    for exists in [true, false] {
         let sandbox = Sandbox::new();
-        let target = if in_old_place {
-            sandbox.legacy().join("familiweave.db")
-        } else {
-            sandbox.0.join("outside/real.db")
-        };
-        write_file(
-            target.clone(),
-            "this is not a database, but long enough to be read as one",
-        );
+        let target = sandbox.0.join("outside/real.db");
+        if exists {
+            write_file(target.clone(), &"not a database".repeat(100));
+        }
+        let link = sandbox.data().join("tacitweave.db");
         fs::create_dir_all(sandbox.data()).unwrap();
-        symlink(&target, sandbox.data().join("tacitweave.db")).unwrap();
+        symlink(&target, &link).unwrap();
         let store = sandbox.store();
         assert!(store.load().is_err());
-        let result = store.clear().unwrap();
-        assert_eq!(result.remnants, Remnants::None);
-        if in_old_place {
-            assert!(result.leftovers.is_empty() && !target.exists());
-        } else {
-            let real = text(&fs::canonicalize(&target).unwrap());
-            assert_eq!(result.leftovers, [real]);
+        for _ in 0..2 {
+            let result = store.clear().unwrap();
+            assert_eq!(result.remnants, Remnants::Linked);
+            assert_eq!(result.leftovers, Vec::<String>::new());
         }
-        assert_eq!(store.load().unwrap().mode, Mode::Empty);
+        assert!(files::is_link(&link));
+        assert_eq!(target.exists(), exists);
+        assert!(store.load().is_err());
     }
+}
+
+/// The mark from the import must not outlive the imported records.
+#[test]
+fn an_old_database_is_kept_once_the_current_one_lost_its_records() {
+    // By v0.1.5 "delete all" and a restored backup, or by importing a file here.
+    for by_v015 in [true, false] {
+        for restart in [true, false] {
+            let sandbox = Sandbox::new();
+            write_legacy(&sandbox);
+            let mut store = sandbox.store();
+            assert_eq!(first_name(&store.load().unwrap()), "legacy");
+            let mut generation = 1;
+            if by_v015 {
+                sandbox
+                    .raw()
+                    .execute("DELETE FROM local_state", [])
+                    .unwrap();
+            } else {
+                generation = store
+                    .commit_plain(1, &snapshot("other"), false, false)
+                    .unwrap()
+                    .generation;
+            }
+            if restart {
+                store = sandbox.store();
+            }
+            let expected = [text(&sandbox.legacy())];
+            assert_eq!(store.load().unwrap().unimported, expected);
+            let result = store
+                .commit_vault(generation, &envelope("v", 1, 1), false)
+                .unwrap();
+            assert_eq!(result.unimported, expected);
+            assert_eq!(clean(result), generation + 1);
+            assert!(sandbox.legacy().join("familiweave.db").exists());
+        }
+    }
+}
+
+#[test]
+fn an_edited_entry_still_covers_the_old_one_but_a_deleted_one_does_not() {
+    let entry = |id: &str, name: &str| json!({ "id": id, "name": name });
+    let link = |id: &str| json!({ "id": id, "from": "a", "to": "b" });
+    let layout = |x: f64, links: Vec<Value>| json!({ "version": "field-layout-v1", "positions": { "a": { "x": x, "y": 0.5 } }, "links": links });
+    let old = [entry("1", "one"), entry("2", "two")];
+    for (motifs, field, is_kept) in [
+        (
+            vec![entry("3", "new"), entry("2", "edited"), entry("1", "one")],
+            layout(0.9, vec![link("l")]),
+            false,
+        ),
+        (vec![entry("1", "one")], layout(0.1, vec![link("l")]), true),
+        (old.to_vec(), layout(0.1, vec![]), true),
+    ] {
+        let sandbox = Sandbox::new();
+        write_legacy(&sandbox);
+        let legacy = Connection::open(sandbox.legacy().join("familiweave.db")).unwrap();
+        put(&legacy, "motifs", &json!(old).to_string());
+        put(&legacy, "field", &layout(0.1, vec![link("l")]).to_string());
+        drop(legacy);
+        let store = sandbox.store();
+        store.load().unwrap();
+        let mut next = snapshot("unused");
+        next["motifs"] = json!(motifs);
+        next["field"] = field;
+        store.commit_plain(1, &next, false, false).unwrap();
+        clean(store.commit_vault(2, &envelope("v", 1, 1), false).unwrap());
+        assert_eq!(sandbox.legacy().exists(), is_kept);
+    }
+}
+
+#[test]
+fn a_second_instance_sees_what_the_first_could_not_clean_up() {
+    let sandbox = Sandbox::new();
+    let first = sandbox.store();
+    first.commit_plain(0, &snapshot("a"), false, false).unwrap();
+    let second = sandbox.store();
+    second.load().unwrap();
+    first.commit_vault(1, &envelope("v", 1, 1), false).unwrap();
+    sandbox
+        .raw()
+        .execute(
+            "INSERT INTO local_meta (key, value) VALUES ('pending_cleanup', 'vacuum')",
+            [],
+        )
+        .unwrap();
+    let export = write_file(sandbox.data().join("local-files/backup.json"), "{}");
+    let state = second.load().unwrap();
+    assert_eq!(state.mode, Mode::Vault);
+    assert_eq!(state.remnants, Remnants::Traces);
+    assert_eq!(state.unimported, [text(export.parent().unwrap())]);
 }
 
 #[test]

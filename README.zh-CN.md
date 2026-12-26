@@ -466,7 +466,7 @@ Linux AppImage/DEB。v0.1.5 资产**未签名**，且没有 macOS 资产；Devel
 - [`docs/inner/`](docs/inner/)：形式、v0–v3、v0 捕获边界。
 - [`docs/vision/`](docs/vision/)：BCI 生态、BCI-1/2/3、LSM/关系拓扑路线。
 - [`scripts/bci3-bridge.ts`](scripts/bci3-bridge.ts)：双向验证的本机 WebSocket bridge。
-- [`src/crypto/`](src/crypto/)：信封、策略，以及唯一调用密码学原语的模块。
+- [`src/crypto/`](src/crypto/)：信封、策略；应用中只有这里执行加密和解密。
 - [`scripts/envelope-reference.mjs`](scripts/envelope-reference.mjs)：读取保险库与备份的独立实现。
 - [`docs/desktop-shell.md`](docs/desktop-shell.md)：桌面外壳、SQLite、签名边界。
 

@@ -216,6 +216,8 @@ describe('deleting', () => {
     tauri.host.clearFails = true
     expect(await store.clear()).toEqual({ leftovers: [], remnants: 'records' })
     expect(names(store)).toEqual(['one'])
+    tauri.host.clearFails = 'linked'
+    expect(await store.clear()).toEqual({ leftovers: [], remnants: 'linked' })
     Object.assign(tauri.host, { clearFails: false, vacuumFails: true })
     expect(await store.clear()).toEqual({ leftovers: [], remnants: 'traces' })
     expect(names(store)).toEqual([])

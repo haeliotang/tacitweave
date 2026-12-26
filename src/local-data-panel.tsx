@@ -7,6 +7,7 @@ import { useLanguage } from './i18n'
 import { decryptBackup, encryptBackup, isEncryptedBackup } from './secure-backup'
 import { openRawPart, rawStateParts, type RawPart } from './raw-state'
 import { datasetToLsm0Sessions } from './lsm0-dataset'
+import { oldPlaces, OldPlacesWarning } from './app-lock-view'
 import { ErrorLine, useAsk } from './dialogs'
 import { exportFile } from './export-file'
 import { StoreError } from './store-error'
@@ -146,7 +147,8 @@ export function LocalDataPanel({ snapshot, onImport, onClear, onRetractSignal, o
     if (confirmed) setStatus(`${t('已导入')} ${next.motifs.length} ${t('个片段')}、${next.relationships.length} ${t('条关系瞬间')}。`)
   }
   const clear = async () => {
-    if (await ask({ title: t('删除本机全部数据？此操作不可撤销。'), body: <p>{t('包括已加密的数据和旧副本。导出的文件和系统备份不受影响；固态硬盘上的残留无法保证清除。')}</p>, confirm: t('确认删除'), danger: true })) onClear()
+    const places = await oldPlaces()
+    if (await ask({ title: t('删除本机全部数据？此操作不可撤销。'), body: <><p>{t('包括已加密的数据和旧副本。“下载”文件夹中的导出文件和系统备份不受影响；固态硬盘上的残留无法保证清除。')}</p><OldPlacesWarning places={places} /></>, confirm: t('确认删除'), danger: true })) onClear()
   }
   const unreadable = snapshot.quarantine.length
 

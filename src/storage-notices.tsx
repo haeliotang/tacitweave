@@ -46,6 +46,7 @@ export function ClearedNotice({ result: { leftovers, remnants }, onClose }: { re
     <div>
       {!failed && <p>{t('已删除全部本机数据')}</p>}
       {remnants === 'records' && <p>{t('当前数据没有删除，记录仍在。请关闭应用的其他窗口，然后再删除一次。')}</p>}
+      {remnants === 'linked' && <p>{t('当前数据没有删除：数据库是一个链接，应用不会删除它指向的文件。需要删除时，请退出应用，自行处理这个链接和它指向的文件。')}</p>}
       {remnants === 'traces' && <p>{t('记录已删除，但数据库文件里可能还留有残片。应用会在下次启动时重试清理。')}</p>}
       {leftovers.length > 0 && <p>{t('没有完全删除。这些位置仍有数据：')} <code>{leftovers.join(' · ')}</code></p>}
     </div>
