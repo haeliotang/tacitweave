@@ -22,6 +22,7 @@ import { autoLockStorageKey, loadAutoLockMs, watchIdle } from './app-lock'
 import { getDbStatus, getHostInfo, isTauriRuntime, type DbStatus, type HostInfo } from './host'
 import { fragments, regions, sensations, breaths } from './somatic'
 import { addFieldLink, attachFieldNode, emptyFieldLayout, fieldNodeKey, removeFieldNode, type FieldLayout, type FieldLens, type FieldRange } from './field'
+import type { ExperienceSpaceV2 } from './experience-space'
 import { removeSignalSession, type SignalSession } from './signal-session'
 import { addCaptureProvenance, removeCaptureProvenance } from './capture-ledger'
 import { createSymbolicSession, removeSymbolicSession } from './symbolic-session'
@@ -255,6 +256,9 @@ function Workspace({ store, state, host, db, autoLockMs, onAutoLockChange, onCle
   const removeRelationship = (id: string) => {
     store.update(snapshot => ({ ...snapshot, relationships: snapshot.relationships.filter(entry => entry.id !== id), field: removeFieldNode(snapshot.field, fieldNodeKey('relationship', id)) }))
   }
+  const updateSpaces = (spaces: ExperienceSpaceV2[]) => store.update(snapshot => ({ ...snapshot, spaces }))
+    ? store.save().then(() => true, () => false /* a notice gives the reason */)
+    : Promise.resolve(false)
   const updateFieldLayout = (change: (layout: FieldLayout) => FieldLayout) => {
     store.update(snapshot => ({ ...snapshot, field: change(snapshot.field) }))
   }
@@ -367,7 +371,7 @@ function Workspace({ store, state, host, db, autoLockMs, onAutoLockChange, onCle
                 {view === 'motif' && !selected && <div className="empty-state"><h2>{t('这个片段不在了')}</h2><p>{t('它可能已被删除。可以从左侧新建一个片段。')}</p><button className="primary-button" onClick={openNew}>{t('新建片段')}</button></div>}
               </>}
               {view === 'explore' && <>
-                <Suspense fallback={<div className="field-empty"><p>{t('正在打开探索空间…')}</p></div>}><ExplorationView spaces={spaces} onChange={next => { store.update(snapshot => ({ ...snapshot, spaces: next })) }} /></Suspense>
+                <Suspense fallback={<div className="field-empty"><p>{t('正在打开探索空间…')}</p></div>}><ExplorationView spaces={spaces} onChange={updateSpaces} /></Suspense>
               </>}
               {view === 'journal' && <>
                 <WorkspaceHeader eyebrow={t('本机片段日记')} title={t('反复出现的东西，先放在一起。')} meta={t('不推断因果，只做并列、回看与导出。')} />

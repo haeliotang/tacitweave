@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
+import { useDesktopHost, webState } from './helpers'
 
 test('a blank space can be built and directly manipulated without text labels', async ({ page }) => {
   await page.goto('/')
@@ -64,6 +65,7 @@ test('a saved space can branch and compare its explicit configuration', async ({
   await page.mouse.up()
   await page.getByRole('button', { name: 'Save as new branch' }).click()
   await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText('Saved locally.')).toBeVisible()
   await page.reload()
   await page.getByRole('button', { name: /Explore$/ }).click()
   await expect(page.locator('.saved-trail').first()).toContainText('2 versions')
@@ -93,6 +95,7 @@ test('a relationship space connects abstract presences without person details', 
   await expect(page.locator('.relation-layer')).toHaveCount(1)
   await expect(page.locator('.relation-row')).toContainText('Explicit connection')
   await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText('Saved locally.')).toBeVisible()
   await page.reload()
   await page.getByRole('button', { name: /Explore$/ }).click()
   await page.getByRole('button', { name: /objects$/ }).first().click()
@@ -107,6 +110,7 @@ test('a region can explicitly contain a presence', async ({ page }) => {
   await page.getByRole('button', { name: 'Let the region contain a presence' }).click()
   await expect(page.locator('.relation-row')).toContainText('Containment')
   await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText('Saved locally.')).toBeVisible()
   await page.reload()
   await page.getByRole('button', { name: /Explore$/ }).click()
   await page.getByRole('button', { name: /objects$/ }).first().click()
@@ -123,6 +127,7 @@ test('a saved space can be deleted with an in-app confirmation', async ({ page }
   await page.getByRole('button', { name: 'Delete space' }).click()
   await page.getByRole('button', { name: 'Confirm delete space' }).click()
   await expect(page.locator('.saved-trail')).toHaveCount(0)
+  await expect.poll(async () => (await webState(page))?.snapshot?.spaces.length).toBe(0)
   await page.reload()
   await page.getByRole('button', { name: /Explore$/ }).click()
   await expect(page.locator('.saved-trail')).toHaveCount(0)
@@ -144,4 +149,30 @@ test('editing a saved space creates a new version instead of overwriting it', as
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   await page.getByRole('button', { name: 'Leave' }).click()
   await expect(page.locator('.saved-trail').first()).toContainText('2 versions')
+})
+
+test('a space is called saved only once storage has confirmed it', async ({ page }) => {
+  const host = await useDesktopHost(page)
+  await page.goto('/')
+  await page.getByRole('button', { name: /Explore$/ }).click()
+  await page.getByRole('button', { name: 'Start blank' }).click()
+  const status = page.locator('.canvas-toolbar [role=status]')
+  const save = page.getByRole('button', { name: 'Save', exact: true })
+  const invoke = host.invoke.bind(host)
+
+  let release = () => {}
+  const released = new Promise<void>(resolve => { release = resolve })
+  host.invoke = async (command, args) => {
+    if (command === 'commit_plain') await released
+    return invoke(command, args)
+  }
+  await save.click()
+  await expect(status).toHaveText('Saving…')
+  release()
+  await expect(status).toHaveText('Saved locally.')
+
+  host.invoke = (command, args) => command === 'commit_plain' ? Promise.reject('disk_full') : invoke(command, args)
+  await save.click()
+  await expect(status).toHaveText('Not saved. See the storage notice on this page.')
+  await expect(page.locator('.storage-notice.failed')).toBeVisible()
 })

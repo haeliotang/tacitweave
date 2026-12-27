@@ -477,6 +477,8 @@ export const en: Record<string, string> = {
   '撤销': 'Undo',
   '保存': 'Save',
   '已保存到本机。': 'Saved locally.',
+  '正在保存…': 'Saving…',
+  '没有保存。请看页面上的存储提示。': 'Not saved. See the storage notice on this page.',
   '可操作的象征空间': 'Manipulable symbolic space',
   '对象': 'Object',
   '空间是空的。你可以添加一个对象，也可以就这样待着。': 'The space is empty. You can add an object, or just stay here.',

@@ -72,7 +72,8 @@ function SpatialShape({ kind }: { kind: SpatialObjectKind }) {
   return <span className="spatial-shape" />
 }
 
-export function ExplorationView({ spaces, onChange, onExit }: { spaces: ExperienceSpaceV2[]; onChange: (next: ExperienceSpaceV2[]) => void; onExit?: () => void }) {
+/** `onChange` resolves to whether the spaces are stored. */
+export function ExplorationView({ spaces, onChange, onExit }: { spaces: ExperienceSpaceV2[]; onChange: (next: ExperienceSpaceV2[]) => Promise<boolean>; onExit?: () => void }) {
   const { lang, t } = useLanguage()
   const [space, setSpace] = useState<ExperienceSpaceV2 | null>(null)
   const [bodyPick, setBodyPick] = useState(false)
@@ -104,7 +105,7 @@ export function ExplorationView({ spaces, onChange, onExit }: { spaces: Experien
     setStatus('')
   }
 
-  const save = () => {
+  const save = async () => {
     if (!space) return
     const existing = spaces.some(item => item.id === space.id)
     const saved = existing ? branchExperienceSpace(space) : space
@@ -113,9 +114,13 @@ export function ExplorationView({ spaces, onChange, onExit }: { spaces: Experien
       setStatus(t('已有 500 个空间，导出或清理后再保存。'))
       return
     }
-    onChange(next)
+    const stored = onChange(next)
     setSpace(saved)
-    setStatus(existing ? t('已保存为新版本。') : t('已保存到本机。'))
+    const saving = t('正在保存…')
+    setStatus(saving)
+    const result = await stored ? existing ? t('已保存为新版本。') : t('已保存到本机。') : t('没有保存。请看页面上的存储提示。')
+    // Unless another action has said something since.
+    setStatus(current => current === saving ? result : current)
   }
 
   const branch = () => {
@@ -133,7 +138,7 @@ export function ExplorationView({ spaces, onChange, onExit }: { spaces: Experien
       return
     }
     const next = spaces.filter(item => item.id !== id)
-    onChange(next)
+    void onChange(next)
     setDeleteError('')
     setDeleteId(null)
     if (space?.id === id) setSpace(null)
@@ -276,7 +281,7 @@ export function ExplorationView({ spaces, onChange, onExit }: { spaces: Experien
       <span className="canvas-count">{space.objects.length} {t('个对象')}</span>
       <button type="button" className="quiet small" onClick={() => update(undoLastAction(space))} disabled={!space.actions.length}>{t('撤销')}</button>
       <button type="button" className="quiet small" onClick={branch}>{t('另存为新分支')}</button>
-      <button type="button" className="quiet small" onClick={save}>{t('保存')}</button>
+      <button type="button" className="quiet small" onClick={() => void save()}>{t('保存')}</button>
       {status && <span className="note" role="status">{status}</span>}
     </header>
 

@@ -28,6 +28,11 @@ const PLAIN_KEYS: [&str; 7] = [
     "experience_spaces",
 ];
 
+/// With one kind of separator, as the host writes paths. Tests join with `/`.
+fn native(path: PathBuf) -> PathBuf {
+    path.components().collect()
+}
+
 /// A private directory tree that is removed at the end of the test.
 struct Sandbox(PathBuf);
 
@@ -43,16 +48,20 @@ impl Sandbox {
         Self(root)
     }
 
+    fn at(&self, path: &str) -> PathBuf {
+        native(self.0.join(path))
+    }
+
     fn data(&self) -> PathBuf {
-        self.0.join("support/com.inceptless.tacitweave")
+        self.at("support/com.inceptless.tacitweave")
     }
 
     fn legacy(&self) -> PathBuf {
-        self.0.join("support/com.inceptless.familiweave")
+        self.at("support/com.inceptless.familiweave")
     }
 
     fn web(&self) -> PathBuf {
-        self.0.join("webkit/com.inceptless.familiweave")
+        self.at("webkit/com.inceptless.familiweave")
     }
 
     fn store(&self) -> Store {
@@ -73,7 +82,7 @@ impl Drop for Sandbox {
 
 fn store_at(root: &Path) -> Store {
     Store::new(Locations::new(
-        root.join("support/com.inceptless.tacitweave"),
+        native(root.join("support/com.inceptless.tacitweave")),
         &[root.join("support"), root.join("webkit")],
     ))
 }
@@ -781,6 +790,7 @@ fn a_killed_process_leaves_one_whole_state() {
 }
 
 fn write_file(path: PathBuf, text: &str) -> PathBuf {
+    let path = native(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, text).unwrap();
     path
@@ -838,11 +848,9 @@ fn write_database(path: PathBuf, name: &str) -> String {
 fn a_second_legacy_database_is_reported_and_never_deleted_unseen() {
     let sandbox = Sandbox::new();
     write_legacy(&sandbox);
-    let path = sandbox
-        .0
-        .join("support/com.iceptless.tacitweave/tacitweave.db");
+    let path = sandbox.at("support/com.iceptless.tacitweave/tacitweave.db");
     let second = write_database(path.clone(), "SECOND-ONLY-COPY");
-    let web = sandbox.0.join("webkit/com.iceptless.tacitweave");
+    let web = sandbox.at("webkit/com.iceptless.tacitweave");
     write_file(web.join("localstorage.sqlite3"), "synthetic");
     let kept = [second, web.to_str().unwrap().to_string()];
     let before = fs::read(&path).unwrap();
@@ -1117,11 +1125,11 @@ fn a_failed_import_names_the_file_and_every_old_place_and_goes_on_without_it() {
     // An earlier start left a current database without any row.
     assert_eq!(sandbox.store().load().unwrap().mode, Mode::Empty);
     let damaged = write_file(sandbox.legacy().join("familiweave.db"), "not a database");
-    let second = sandbox.0.join("support/com.iceptless.familiweave");
+    let second = sandbox.at("support/com.iceptless.familiweave");
     write_database(second.join("familiweave.db"), "SECOND");
     write_file(sandbox.web().join("localstorage.sqlite3"), "synthetic");
     write_file(sandbox.data().join("local-files/backup.json"), "synthetic");
-    fs::create_dir_all(sandbox.0.join("webkit/com.iceptless.tacitweave")).unwrap();
+    fs::create_dir_all(sandbox.at("webkit/com.iceptless.tacitweave")).unwrap();
     let store = sandbox.store();
     let error = store.load().unwrap_err();
     assert!(
@@ -1457,7 +1465,7 @@ fn clear_leaves_a_linked_database_that_cannot_be_opened() {
     use std::os::unix::fs::symlink;
     for exists in [true, false] {
         let sandbox = Sandbox::new();
-        let target = sandbox.0.join("outside/real.db");
+        let target = sandbox.at("outside/real.db");
         if exists {
             write_file(target.clone(), &"not a database".repeat(100));
         }
