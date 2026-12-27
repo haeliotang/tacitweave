@@ -225,7 +225,8 @@ pub fn prepare_directory(locations: &Locations) -> Result<(), String> {
 
 /// Serialises start-up between app instances. Released when the file is closed, also by a kill.
 pub fn startup_lock(locations: &Locations) -> Result<File, String> {
-    let file = private_file(OpenOptions::new().create(true).append(true))
+    // Windows does not lock a file that is open only for appending.
+    let file = private_file(OpenOptions::new().create(true).read(true).append(true))
         .open(locations.data.join(LOCK_NAME))
         .map_err(file_error)?;
     file.lock().map_err(file_error)?;
