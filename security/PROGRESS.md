@@ -13,7 +13,7 @@ SPDX-License-Identifier: CC-BY-4.0
 - [x] 存储状态机与宿主（`f6578d9`；复审与后续各轮复验的发现均已修复）
 - [x] 设备桥与供应链
 - [x] 对抗性测试与性能实测
-- [x] CI 门禁（尚未在 GitHub 上运行）
+- [x] CI 门禁（已在 GitHub 上通过，提交 `25808cd`）
 - [x] 干净克隆复现与[验收报告](VERIFICATION-REPORT.md)（同一台电脑）
 
 ## 事故记录
