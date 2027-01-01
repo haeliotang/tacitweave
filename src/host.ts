@@ -72,6 +72,3 @@ export const hostBackend: StateBackend = {
 }
 
 export const writeExport = (name: string, contents: string) => call<string>('write_export', { name, contents })
-
-/** Everything the WebView stores, localStorage included. Records are not kept there. */
-export const clearWebData = () => call<void>('clear_web_data')

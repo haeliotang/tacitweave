@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it, vi } from 'vitest'
-import { migrateLegacyLocalStorage, rawOldWebState, readOldWebState, removeOldWebState, resetWebStorage, storageMigrationMarker, webTracesMarker } from './storage-migration'
+import { migrateLegacyLocalStorage, rawOldWebState, readOldWebState, removeOldWebState, storageMigrationMarker, webTracesMarker } from './storage-migration'
+import { resetWebStorage } from './web-storage-reset'
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const values = new Map(Object.entries(initial))

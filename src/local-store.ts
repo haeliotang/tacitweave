@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { AttemptLimiter, lockoutStorageKey } from './app-lock'
 import type { cryptoPolicy, EnvelopeSession, Secret } from './crypto'
-import { clearWebData, hostBackend, isTauriRuntime } from './host'
+import { hostBackend, isTauriRuntime } from './host'
 import { addedIds, canonicalJson, completeSnapshot, mergeAdded, readSnapshot, snapshotContains, snapshotHasData, storedSnapshot, unreadableChange, type FullSnapshot } from './local-dataset'
 import { webBackend, webStateKey, type CommitOptions, type CommitResult, type Residue, type StateBackend, type StoredState } from './state-backend'
-import { rawOldWebState, readOldWebState, removeOldWebState, resetWebStorage, webTracesMarker, type StorageLike } from './storage-migration'
+import { rawOldWebState, readOldWebState, removeOldWebState, webTracesMarker, type StorageLike } from './storage-migration'
 import { StoreError, toStoreError } from './store-error'
 
 export type SaveState = { kind: 'saved' } | { kind: 'saving' } | { kind: 'failed'; error: StoreError }
@@ -748,7 +748,7 @@ export class LocalStore {
 export function createLocalStore(): LocalStore {
   const storage = window.localStorage
   const desktop = isTauriRuntime()
-  const store = new LocalStore({ storage, backend: desktop ? hostBackend : webBackend(storage), ...(desktop ? { resetWeb: place => resetWebStorage(place, clearWebData) } : {}) })
+  const store = new LocalStore({ storage, backend: desktop ? hostBackend : webBackend(storage), ...(desktop ? { resetWeb: async place => (await import('./web-storage-reset')).resetWebStorage(place) } : {}) })
   if (!desktop) window.addEventListener('storage', event => { if (event.key === webStateKey || event.key === null) void store.externalChange() })
   window.addEventListener('beforeunload', event => { if (store.hasUnsavedChanges) event.preventDefault() })
   return store
