@@ -80,6 +80,33 @@ export function removeOldWebState(storage: StorageLike): void {
   for (const key of oldKeys()) storage.removeItem(key)
 }
 
+/** Set while the file below localStorage may still hold what removeOldWebState() deleted. */
+export const webTracesMarker = 'tacitweave.old-web-traces.v1'
+const keptKeys = [...settingSuffixes.map(suffix => `${currentPrefix}${suffix}`), storageMigrationMarker]
+
+/**
+ * A deleted value stays readable in the free pages of the file that WebKit keeps
+ * localStorage in, and the page cannot make WebKit compact it. So the host lets
+ * the WebView delete all its data, and the settings are written again.
+ *
+ * It must never run while an old copy is still there: that may be the only one.
+ * True only if the marker was seen to disappear.
+ */
+export async function resetWebStorage(storage: StorageLike, clearWebData: () => Promise<void>, wait = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms) })): Promise<boolean> {
+  if (oldKeys().some(key => storage.getItem(key) !== null)) return false
+  const kept = keptKeys.flatMap(key => { const value = storage.getItem(key); return value === null ? [] : [[key, value]] })
+  try {
+    storage.setItem(webTracesMarker, '1')
+    await clearWebData()
+    // The WebView does not tell the host when it is done.
+    for (let waited = 0; storage.getItem(webTracesMarker) !== null && waited < 5_000; waited += 50) await wait(50)
+    const done = storage.getItem(webTracesMarker) === null
+    // A setting changed in the meantime is newer.
+    for (const [key, value] of kept) if (storage.getItem(key) === null) storage.setItem(key, value)
+    return done
+  } catch { return false }
+}
+
 /** Every old value as raw text, for export when it cannot be opened. */
 export function rawOldWebState(storage: StorageLike): Record<string, string> {
   return Object.fromEntries(oldKeys().flatMap(key => { const raw = storage.getItem(key); return raw === null ? [] : [[key, raw]] }))

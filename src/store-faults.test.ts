@@ -8,7 +8,9 @@ import { completeSnapshot, localDatasetFromSnapshot, parseLocalDataset } from '.
 import { LocalStore } from './local-store'
 import legacyVectors from './crypto/vectors/legacy-v0.1.5.json'
 import { createRevisit } from './continuity'
+import { hostBackend } from './host'
 import { webStateKey, type StateBackend } from './state-backend'
+import { webTracesMarker, type StorageLike } from './storage-migration'
 import { add, enable, handOverOnUnmount, kind, motif, Memory, names, nextPassphrase, open, passphrase, places, policy, problem, reopen, secret, settled, type Place } from './store.test-helper'
 
 vi.mock('@tauri-apps/api/core', async () => {
@@ -492,4 +494,84 @@ it('web: numbers do not repeat when the marker of a deletion could not be writte
   add(first, 'stale')
   await expect(first.save()).rejects.toMatchObject({ code: 'generation_conflict' })
   expect(names(await place.open())).toEqual(['new'])
+})
+
+describe('what deleted browser copies leave in their file', () => {
+  const key = 'tacitweave.motifs.v1'
+  /** An upgrade from v0.1.5: the host and localStorage hold the same records. */
+  const upgraded = async (resetWeb: (storage: StorageLike) => Promise<boolean>) => {
+    const place = places.desktop()
+    const first = await place.open()
+    add(first, 'one')
+    await first.save()
+    place.storage.values.set(key, JSON.stringify(first.current().motifs))
+    const start = async () => {
+      const store = new LocalStore({ backend: hostBackend, storage: place.storage, policy, resetWeb })
+      await store.load()
+      return store
+    }
+    return { place, start, marked: () => place.storage.values.has(webTracesMarker) }
+  }
+
+  const cleared = (place: Place) => { place.storage.values.delete(webTracesMarker) }
+
+  it('is removed once after the upgrade, and reported until then', async () => {
+    let finish = (_done: boolean) => {}
+    const resetWeb = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve }))
+    const { place, start, marked } = await upgraded(resetWeb)
+    const store = await start()
+    expect(place.storage.values.has(key)).toBe(false)
+    expect([open(store).webTraces, marked()]).toEqual([true, true])
+    cleared(place)
+    finish(true)
+    await vi.waitFor(() => expect(open(store).webTraces).toBe(false))
+    expect(marked()).toBe(false)
+    expect(names(store)).toEqual(['one'])
+    expect(open(await start()).webTraces).toBe(false)
+    expect(resetWeb).toHaveBeenCalledTimes(1)
+  })
+
+  it('is tried again at the next start, and "delete everything" does not hide it', async () => {
+    const resetWeb = vi.fn(async () => false)
+    const { place, start, marked } = await upgraded(resetWeb)
+    const store = await start()
+    await vi.waitFor(() => expect(resetWeb).toHaveBeenCalledTimes(1))
+    expect([open(store).webTraces, marked()]).toEqual([true, true])
+    const later = await start()
+    await vi.waitFor(() => expect(resetWeb).toHaveBeenCalledTimes(2))
+    expect(await later.clear()).toEqual({ leftovers: [], remnants: 'none', webTraces: true })
+    expect(marked()).toBe(true)
+    resetWeb.mockImplementation(async () => { cleared(place); return true })
+    expect(await later.clear()).toEqual({ leftovers: [], remnants: 'none' })
+    expect(marked()).toBe(false)
+  })
+
+  it('is removed again if another copy is deleted meanwhile', async () => {
+    const finish: Array<(done: boolean) => void> = []
+    const resetWeb = vi.fn(() => new Promise<boolean>(resolve => { finish.push(resolve) }))
+    const { place, start, marked } = await upgraded(resetWeb)
+    const store = await start()
+    place.storage.values.set(key, JSON.stringify(store.current().motifs))
+    await store.load()
+    expect(place.storage.values.has(key)).toBe(false)
+    // The first reset waited for a marker that was set again.
+    finish[0](false)
+    await vi.waitFor(() => expect(resetWeb).toHaveBeenCalledTimes(2))
+    expect([open(store).webTraces, marked()]).toEqual([true, true])
+    cleared(place)
+    finish[1](true)
+    await vi.waitFor(() => expect(open(store).webTraces).toBe(false))
+    expect(marked()).toBe(false)
+  })
+
+  it('needs nothing on a new installation', async () => {
+    const resetWeb = vi.fn(async () => true)
+    const storage = new Memory()
+    const store = new LocalStore({ backend: hostBackend, storage, policy, resetWeb })
+    await store.load()
+    add(store, 'one')
+    await store.save()
+    expect(open(store).webTraces).toBe(false)
+    expect(resetWeb).not.toHaveBeenCalled()
+  })
 })

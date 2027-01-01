@@ -41,6 +41,48 @@ test('two different copies are a choice, not a merge', async ({ page }) => {
   expect(await page.evaluate(() => localStorage.getItem('tacitweave.motifs.v1'))).toBeNull()
 })
 
+test('the desktop app empties the browser storage of v0.1.5, but not while it may hold the only copy', async ({ page }) => {
+  const host = await useDesktopHost(page)
+  await loadDemo(page)
+  await page.getByRole('button', { name: 'Switch to dark' }).click()
+  const old = [{ version: 'motif-v1', id: 'old', createdAt: '2026-01-01T00:00:00.000Z', name: 'Old copy', capture: { region: 'chest', sensation: 'pressure', intensity: 3, breath: 'held', fragments: ['wet-corridor'] } }]
+  await page.evaluate(value => {
+    localStorage.setItem('tacitweave.motifs.v1', value)
+    localStorage.setItem('tacitweave.old-web-traces.v1', '1')
+    localStorage.setItem('tacitweave.lang', 'en')
+  }, JSON.stringify(old))
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Two different copies were found' })).toBeVisible()
+  expect(host.calls).not.toContain('clear_web_data')
+  expect(await storageDump(page)).toContain('Old copy')
+  await page.getByRole('button', { name: /^Keep.*1 / }).click()
+  await page.getByRole('button', { name: 'Keep this copy' }).click()
+  await expectOpen(page)
+  await expect.poll(() => host.calls).toContain('clear_web_data')
+  await expect.poll(() => page.evaluate(() => Object.keys(localStorage).sort())).toEqual(['tacitweave.lang', 'tacitweave.storage-migration.v1', 'tacitweave.theme'])
+  await page.reload()
+  await expectOpen(page)
+  await expect(page.getByRole('button', { name: 'Switch to light' })).toBeVisible()
+  await expect(page.locator('.field-node')).toHaveCount(1)
+})
+
+test('browser storage that could not be emptied is reported once the data is encrypted', async ({ page }) => {
+  const host = await useDesktopHost(page)
+  const invoke = host.invoke.bind(host)
+  host.invoke = (command, args) => command === 'clear_web_data' ? Promise.reject('web_data_not_cleared') : invoke(command, args)
+  await loadDemo(page)
+  await page.evaluate(() => localStorage.setItem('tacitweave.old-web-traces.v1', '1'))
+  await page.reload()
+  await enableLock(page)
+  await unlock(page)
+  await expectOpen(page)
+  await expect(page.locator('.storage-notice')).toContainText('fragments may remain in its file')
+  await openSettings(page)
+  await expect(page.locator('.app-lock-panel')).toContainText('the browser storage file that earlier versions used')
+  await expectAccessible(page)
+  expect(chinese(await page.locator('body').innerText())).toEqual([])
+})
+
 test('unreadable entries are announced and kept', async ({ page }) => {
   await loadDemo(page)
   const state = (await webState(page))!

@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { AttemptLimiter, lockoutStorageKey } from './app-lock'
 import type { cryptoPolicy, EnvelopeSession, Secret } from './crypto'
-import { hostBackend, isTauriRuntime } from './host'
+import { clearWebData, hostBackend, isTauriRuntime } from './host'
 import { addedIds, canonicalJson, completeSnapshot, mergeAdded, readSnapshot, snapshotContains, snapshotHasData, storedSnapshot, unreadableChange, type FullSnapshot } from './local-dataset'
 import { webBackend, webStateKey, type CommitOptions, type CommitResult, type Residue, type StateBackend, type StoredState } from './state-backend'
-import { rawOldWebState, readOldWebState, removeOldWebState, type StorageLike } from './storage-migration'
+import { rawOldWebState, readOldWebState, removeOldWebState, resetWebStorage, webTracesMarker, type StorageLike } from './storage-migration'
 import { StoreError, toStoreError } from './store-error'
 
 export type SaveState = { kind: 'saved' } | { kind: 'saving' } | { kind: 'failed'; error: StoreError }
@@ -32,6 +32,8 @@ export type StoreState =
     /** Collection of the last change that was refused because it could not be read back. */
     rejected: string | null
     missed: boolean
+    /** The file below localStorage may still hold deleted records of an earlier version. */
+    webTraces: boolean
   }
   | {
     kind: 'locked'
@@ -50,7 +52,7 @@ export interface VaultSetup {
   cancel(): void
 }
 
-export type ClearResult = Pick<Residue, 'leftovers' | 'remnants'>
+export type ClearResult = Pick<Residue, 'leftovers' | 'remnants'> & { webTraces?: true }
 
 interface Pending { snapshot: FullSnapshot; previous?: Pick<EnvelopeSession, 'vaultId' | 'keyEpoch' | 'revision'> }
 
@@ -124,10 +126,14 @@ export class LocalStore {
   /** Another window changed what is stored while a setup was prepared here. */
   private behind = false
   private residue = residueOf({})
+  private webTraces = false
+  /** Counts removals of old browser copies, so that one during a reset is followed by another. */
+  private webRemovals = 0
+  private resetting: Promise<void> | null = null
   /** Counts calls of lock(), so that an operation that was already running still ends locked. */
   private lockRequests = 0
 
-  constructor(private readonly options: { backend: StateBackend; storage: StorageLike; policy?: typeof cryptoPolicy; now?: () => number }) {
+  constructor(private readonly options: { backend: StateBackend; storage: StorageLike; policy?: typeof cryptoPolicy; now?: () => number; resetWeb?: (storage: StorageLike) => Promise<boolean> }) {
     this.limiter = new AttemptLimiter(options.storage, options.now)
   }
 
@@ -153,7 +159,7 @@ export class LocalStore {
   private emitOpen(save: SaveState, rejected: string | null = null) {
     // While locking or clearing, the workspace must stay unmounted.
     if (!this.snapshot || (this.state.kind === 'loading' && this.state.reason !== 'starting')) return
-    this.emit({ kind: 'open', mode: this.session ? 'vault' : 'plain', snapshot: this.snapshot, save, residue: this.residue, rejected, missed: this.missed })
+    this.emit({ kind: 'open', mode: this.session ? 'vault' : 'plain', snapshot: this.snapshot, save, residue: this.residue, rejected, missed: this.missed, webTraces: this.webTraces })
   }
 
   /** Back to the workspace after a lock that did not happen. */
@@ -232,10 +238,37 @@ export class LocalStore {
       add('old-web', 'legacy', old.encrypted)
     }
     // Everything in the old copies was just read from the main store as well.
-    if (redundant) removeOldWebState(storage)
+    if (redundant) this.removeOldWeb()
+    this.removeTraces()
     // An empty main store has nothing to lose to the only copy with records.
     if (sources.length === 2 && main?.form === 'plain' && main.count === 0 && !snapshotHasData(readSnapshot(main.value).snapshot)) return [sources[1]]
     return sources
+  }
+
+  private removeOldWeb() {
+    const { storage, resetWeb } = this.options
+    const had = Object.keys(rawOldWebState(storage)).length > 0
+    removeOldWebState(storage)
+    if (!had || !resetWeb) return
+    this.webTraces = true
+    this.webRemovals += 1
+    try { storage.setItem(webTracesMarker, '1') } catch { /* this run still tries */ }
+  }
+
+  /** Runs beside the queue, because it takes seconds. The marker stays until it succeeds, so the next start tries again. */
+  private removeTraces() {
+    const { storage, resetWeb } = this.options
+    if (!resetWeb || this.resetting) return
+    this.webTraces ||= storage.getItem(webTracesMarker) !== null
+    if (!this.webTraces) return
+    this.resetting = (async () => {
+      for (let seen = -1; seen !== this.webRemovals;) {
+        seen = this.webRemovals
+        if (!await resetWeb(storage).catch(() => false) && seen === this.webRemovals) return
+      }
+      this.webTraces = false
+      if (this.state.kind === 'open') this.emit({ ...this.state, webTraces: false })
+    })().finally(() => { this.resetting = null })
   }
 
   /** Settles a conflict. The other copies are removed only once this one has been opened and written. */
@@ -448,7 +481,10 @@ export class LocalStore {
     this.source = null
     if (replacesOldCopy) {
       const stored = await backend.load().catch(() => null)
-      if (stored && sameStored(stored, form, written)) removeOldWebState(this.options.storage)
+      if (stored && sameStored(stored, form, written)) {
+        this.removeOldWeb()
+        this.removeTraces()
+      }
     }
   }
 
@@ -684,13 +720,14 @@ export class LocalStore {
       const { backend, storage } = this.options
       let { leftovers, remnants } = residueOf(await backend.clear().catch((cause: unknown) => ({ leftovers: [toStoreError(cause).message] })))
       try {
-        removeOldWebState(storage)
+        this.removeOldWeb()
         storage.removeItem(lockoutStorageKey)
       } catch { /* checked below */ }
       leftovers.push(...Object.keys(rawOldWebState(storage)))
       await this.loadNow()
       if (!leftovers.length && !(this.snapshot && !snapshotHasData(this.snapshot)) && remnants !== 'linked') remnants = 'records'
-      return { leftovers, remnants }
+      await this.resetting
+      return { leftovers, remnants, ...(this.webTraces ? { webTraces: true as const } : {}) }
     })
   }
 
@@ -711,7 +748,7 @@ export class LocalStore {
 export function createLocalStore(): LocalStore {
   const storage = window.localStorage
   const desktop = isTauriRuntime()
-  const store = new LocalStore({ storage, backend: desktop ? hostBackend : webBackend(storage) })
+  const store = new LocalStore({ storage, backend: desktop ? hostBackend : webBackend(storage), ...(desktop ? { resetWeb: place => resetWebStorage(place, clearWebData) } : {}) })
   if (!desktop) window.addEventListener('storage', event => { if (event.key === webStateKey || event.key === null) void store.externalChange() })
   window.addEventListener('beforeunload', event => { if (store.hasUnsavedChanges) event.preventDefault() })
   return store

@@ -64,6 +64,7 @@ export async function useDesktopHost(page: Page, host = new FakeHost()) {
     Object.assign(window, { __TAURI_INTERNALS__: { invoke: async (command: string, args: unknown) => {
       const result = await fakeHostInvoke(command, args ?? {})
       if (result.error !== undefined) throw result.error
+      if (command === 'clear_web_data') localStorage.clear()
       return result.value
     } } })
   })

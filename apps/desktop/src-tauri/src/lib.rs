@@ -124,6 +124,14 @@ fn write_export(app: tauri::AppHandle, name: String, contents: String) -> Result
         .map(|path| path.to_string_lossy().into_owned())
 }
 
+/// The page decides when: only it knows whether an old copy is still in localStorage.
+#[tauri::command]
+fn clear_web_data(window: tauri::WebviewWindow) -> Result<(), String> {
+    window
+        .clear_all_browsing_data()
+        .map_err(|error| format!("web_data_not_cleared: {error}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -151,7 +159,8 @@ pub fn run() {
             commit_plain,
             commit_vault,
             clear_state,
-            write_export
+            write_export,
+            clear_web_data
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tacitweave");

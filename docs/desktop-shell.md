@@ -45,6 +45,7 @@ src/
 | `commit_plain` | 写入明文快照；离开加密时在同一事务内删除密文 |
 | `commit_vault` | 写入密文信封，并在同一事务内删除全部明文行 |
 | `clear_state` | 删除数据库记录、`local-files`、旧目录与旧 WebView 存储，返回仍未删除的旧路径，以及当前数据库是否已清空（`remnants`） |
+| `clear_web_data` | 让 WebView 删除它保存的全部数据（含 localStorage）；只在旧版本的记录已经移走后由前端调用，随后写回主题、语言等设置 |
 | `write_export` | 把导出内容写入“下载”目录，返回实际路径 |
 
 `commit_plain` 与 `commit_vault` 另有可选参数 `resolveConflict`；`leaveVault` 省略时为 `false`。`envelope` 是信封的 JSON 文本，不是对象。

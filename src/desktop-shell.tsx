@@ -294,7 +294,7 @@ function Workspace({ store, state, host, db, autoLockMs, onAutoLockChange, onCle
   }
 
   const { leftovers, unimported, remnants } = state.residue
-  const hasResidue = leftovers.length + unimported.length > 0 || remnants !== 'none'
+  const hasResidue = leftovers.length + unimported.length > 0 || remnants !== 'none' || state.webTraces
   const hasNotice = state.save.kind === 'failed' || state.rejected !== null || state.missed || hasResidue || state.snapshot.quarantine.length > 0
   const navView = view === 'motif' || view === 'space' ? 'field' : view === 'research' ? 'settings' : view
 

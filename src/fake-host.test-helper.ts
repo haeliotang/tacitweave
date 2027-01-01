@@ -90,6 +90,8 @@ export class FakeHost {
         this.generation += 1
         this.needsVacuum = this.vacuumFails
         return { generation: this.generation, leftovers: this.leftovers, unimported: [], remnants: this.remnants }
+      // The page stands in for the WebView, see e2e/helpers.ts.
+      case 'clear_web_data': return null
       case 'write_export': {
         const name = String(args.name)
         if (name.length > 120 || name.includes('..') || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.(json|txt)$/.test(name) || /^(con|prn|aux|nul|(com|lpt)\d)\./i.test(name)) throw 'invalid_export_name'

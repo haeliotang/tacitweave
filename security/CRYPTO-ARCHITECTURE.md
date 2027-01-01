@@ -45,6 +45,8 @@ UI ─ src/local-store.ts（状态机、串行队列、代际检查）─ src/cr
 | `clear_state` | – | 逐处删除并核对，包括全部旧位置，返回 `{ generation, leftovers, unimported, remnants }`；`leftovers` 非空即旧副本未完全删除，`unimported` 总为空。`remnants` 为 `records` 表示当前数据库没有清空，记录仍在；为 `traces` 表示记录已删除但文件没有压实，下次启动时重试；为 `linked` 表示数据库是无法打开的符号链接，链接和它指向的文件都没有删除。 |
 | `write_export` | `name, contents` | 以 0600、不覆盖的方式写入“下载”目录，返回实际路径。 |
 
+v0.1.5 还把记录镜像到 WebView 的 localStorage。WebKit 用 SQLite 保存它，删除的值会留在空闲页里，网页无法让它压实。因此桌面应用删除旧副本后设置标记 `tacitweave.old-web-traces.v1`，再用 `clear_web_data` 让 WebView 删除它的全部数据，然后写回主题、语言、自动锁定和重试等待等设置。只要 localStorage 里还有任何旧副本（例如等待用户选择的冲突），就不会执行，因为那可能是唯一副本。看到标记消失才算成功，否则下次启动重试。未成功且已加密时，界面说明可能还有残片；“删除全部本机数据”等它结束后再报告。
+
 代际不符返回 `generation_conflict`；调用方必须重新读取，不得强行写入。信封与其他内容并存时返回 `state_conflict`，只有用户选定后以 `resolveConflict=true` 提交才会丢弃其他内容。全部错误码见 [桌面外壳](../docs/desktop-shell.md) 第 2 节。
 
 ## 4. 设备桥协议 `tacitweave-bridge-2`

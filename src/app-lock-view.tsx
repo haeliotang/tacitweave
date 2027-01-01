@@ -270,7 +270,9 @@ export function AppLockSettings({ store, state, autoLockMs, onAutoLockChange }: 
           ? '已开启，但本机仍有未加密的数据：旧版本留下的内容没有加密，位置见页面上方的提示。只有当前数据以 AES-256-GCM 加密保存，密钥由口令经 Argon2id 派生。如果有人复制了数据文件，保护强度取决于口令；导出的明文文件不受保护。'
           : remnants !== 'none'
             ? '已开启。当前数据以 AES-256-GCM 加密保存，密钥由口令经 Argon2id 派生；但数据库文件里可能还留有旧明文的残片，应用会重试清理。如果有人复制了数据文件，保护强度取决于口令；导出的明文文件不受保护。'
-            : '已开启。本机数据以 AES-256-GCM 加密保存，密钥由口令经 Argon2id 派生。如果有人复制了数据文件，保护强度取决于口令；导出的明文文件不受保护。')}</p>
+            : state.webTraces
+              ? '已开启。当前数据以 AES-256-GCM 加密保存，密钥由口令经 Argon2id 派生；但旧版本用过的浏览器存储文件里可能还留有旧明文的残片，应用正在清理。如果有人复制了数据文件，保护强度取决于口令；导出的明文文件不受保护。'
+              : '已开启。本机数据以 AES-256-GCM 加密保存，密钥由口令经 Argon2id 派生。如果有人复制了数据文件，保护强度取决于口令；导出的明文文件不受保护。')}</p>
         <label className="app-lock-auto">{t('无操作自动锁定')}
           <select value={autoLockMs} onChange={event => onAutoLockChange(Number(event.target.value))}>
             {![60_000, 300_000, 900_000, 0].includes(autoLockMs) && <option value={autoLockMs}>{Math.round(autoLockMs / 1000)} s</option>}
