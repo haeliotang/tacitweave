@@ -17,6 +17,13 @@ commits = [
 paths = ['''^src/(motif-journal|relationship)\.ts$''']
 
 [[allowlists]]
+description = "localStorage key name in a test, reviewed 2027-01-02"
+targetRules = ["generic-api-key"]
+condition = "AND"
+commits = ["b66e1953e40fe4fceaecf7944fa78451ace132b4"]
+paths = ['''^src/store-faults\.test\.ts$''']
+
+[[allowlists]]
 description = "SHA-256 values of public speech model files, reviewed 2026-12-26"
 targetRules = ["generic-api-key"]
 condition = "AND"

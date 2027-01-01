@@ -497,14 +497,14 @@ it('web: numbers do not repeat when the marker of a deletion could not be writte
 })
 
 describe('what deleted browser copies leave in their file', () => {
-  const key = 'tacitweave.motifs.v1'
+  const oldCopy = 'tacitweave.motifs.v1'
   /** An upgrade from v0.1.5: the host and localStorage hold the same records. */
   const upgraded = async (resetWeb: (storage: StorageLike) => Promise<boolean>) => {
     const place = places.desktop()
     const first = await place.open()
     add(first, 'one')
     await first.save()
-    place.storage.values.set(key, JSON.stringify(first.current().motifs))
+    place.storage.values.set(oldCopy, JSON.stringify(first.current().motifs))
     const start = async () => {
       const store = new LocalStore({ backend: hostBackend, storage: place.storage, policy, resetWeb })
       await store.load()
@@ -520,7 +520,7 @@ describe('what deleted browser copies leave in their file', () => {
     const resetWeb = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve }))
     const { place, start, marked } = await upgraded(resetWeb)
     const store = await start()
-    expect(place.storage.values.has(key)).toBe(false)
+    expect(place.storage.values.has(oldCopy)).toBe(false)
     expect([open(store).webTraces, marked()]).toEqual([true, true])
     cleared(place)
     finish(true)
@@ -551,9 +551,9 @@ describe('what deleted browser copies leave in their file', () => {
     const resetWeb = vi.fn(() => new Promise<boolean>(resolve => { finish.push(resolve) }))
     const { place, start, marked } = await upgraded(resetWeb)
     const store = await start()
-    place.storage.values.set(key, JSON.stringify(store.current().motifs))
+    place.storage.values.set(oldCopy, JSON.stringify(store.current().motifs))
     await store.load()
-    expect(place.storage.values.has(key)).toBe(false)
+    expect(place.storage.values.has(oldCopy)).toBe(false)
     // The first reset waited for a marker that was set again.
     finish[0](false)
     await vi.waitFor(() => expect(resetWeb).toHaveBeenCalledTimes(2))
