@@ -4,7 +4,6 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalSt
 import type { Encounter, SymbolicAgencyEvent } from './encounter'
 import { createInnerCaptureEncounter } from './inner-encounter'
 import { innerPlanFromCapture } from './inner'
-import { SceneView } from './scene-loader'
 import { createMotif, type MotifEntry } from './motif-journal'
 import { createRevisit, symbolicFromSpaceChanges, type RevisitInput } from './continuity'
 import type { DetailTab } from './motif-detail'
@@ -27,6 +26,7 @@ import { removeSignalSession, type SignalSession } from './signal-session'
 import { addCaptureProvenance, removeCaptureProvenance } from './capture-ledger'
 import { createSymbolicSession, removeSymbolicSession } from './symbolic-session'
 
+const SceneView = lazy(() => import('./scene-loader').then(module => ({ default: module.SceneView })))
 const MotifDetail = lazy(() => import('./motif-detail').then(module => ({ default: module.MotifDetail })))
 const FieldView = lazy(() => import('./field-view').then(module => ({ default: module.FieldView })))
 const TimelineRail = lazy(() => import('./field-view').then(module => ({ default: module.TimelineRail })))
@@ -357,7 +357,7 @@ function Workspace({ store, state, host, db, autoLockMs, onAutoLockChange, onCle
           {view === 'space' && encounter
             ? <div className="scene-workspace">
               <div className="scene-toolbar"><button className="text-button" onClick={backFromSpace}>← {t('返回工作台')}</button>{encounter.motifId && <button type="button" className="quiet small" onClick={saveSpaceRevision}>{t('保存为新的进入')}</button>}<span>{encounter.innerPlan?.format === 'space' || encounter.innerPlan?.format === 'open' ? `${t('内在景观')} · ${t('空间')}` : `${t('内在景观')} · ${t('相遇')}`}</span><span className="local-badge">{t('无声 · 本地')}</span></div>
-              <SceneView encounter={encounter} replay={replay} onAgency={recordAgency} />
+              <Suspense fallback={<div className="scene-placeholder" role="status">{t('正在打开场景…')}</div>}><SceneView encounter={encounter} replay={replay} onAgency={recordAgency} /></Suspense>
               <div className="scene-footer"><span>{t('不解释、不诊断；离开随时可用。')}</span><button className="quiet-button" onClick={() => setReplay(value => value + 1)}>{t('重新进入')}</button></div>
             </div>
             : <>

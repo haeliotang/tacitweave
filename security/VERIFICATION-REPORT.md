@@ -95,7 +95,7 @@ GitHub CI 发现三个问题，修复后在本机重跑：单元 662 / 662、桌
 
 加密备份导入新环境、旧恢复密钥失效、PIN 数据中的关系瞬间和探索空间，只在修复前的构建中检查过。
 
-演练之后，清除 WebView 存储的代码只改成了按需加载，以满足首屏包的大小上限；改动后没有再演练，由单元测试和端到端测试覆盖。Linux 界面库的间接依赖 `field-offset` 从已撤回的 0.3.6 升到 0.3.8，源码差异已逐行看过。
+演练之后，清除 WebView 存储的代码只改成了按需加载，场景加载器也同样处理，以满足首屏包的大小上限；改动后没有再演练，由单元测试和端到端测试覆盖。Linux 界面库的间接依赖 `field-offset` 从已撤回的 0.3.6 升到 0.3.8，源码差异已逐行看过。
 
 ### 独立复验
 
@@ -177,7 +177,7 @@ pnpm test
 pnpm sil:test
 pnpm lsm0:precision --replicates 50 --bootstrap 50
 pnpm crypto:inventory
-pnpm build && pnpm check:symbolic-path
+VITE_SOURCE_COMMIT=$(git rev-parse HEAD) pnpm build && pnpm check:symbolic-path
 pnpm e2e
 cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
 cargo clippy --locked --all-targets --manifest-path apps/desktop/src-tauri/Cargo.toml -- -D warnings
