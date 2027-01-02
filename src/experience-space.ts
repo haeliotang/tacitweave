@@ -56,13 +56,6 @@ export interface ExperienceSpaceV2 {
   updatedAt: string
 }
 
-export interface ExperienceStorageLike {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-  removeItem(key: string): void
-}
-
-export const experienceSpaceStorageKey = 'tacitweave.experience-spaces.v2'
 export const experienceSpaceCapacity = 500
 const uuid = () => crypto.randomUUID()
 const now = () => new Date().toISOString()
@@ -297,20 +290,6 @@ export function undoLastAction(space: ExperienceSpaceV2, at = now()): Experience
     relations = [...relations, relation]
   }
   return { ...space, objects, relations, viewpoint, actions: space.actions.slice(0, -1), updatedAt: at }
-}
-
-export function loadExperienceSpaces(storage: ExperienceStorageLike): ExperienceSpaceV2[] {
-  try {
-    const raw = storage.getItem(experienceSpaceStorageKey)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    return isExperienceSpaceCollection(parsed) ? parsed.slice(0, experienceSpaceCapacity) : []
-  } catch { return [] }
-}
-
-export function saveExperienceSpaces(storage: ExperienceStorageLike, spaces: ExperienceSpaceV2[]) {
-  if (spaces.length > experienceSpaceCapacity) throw new Error('experience_space_capacity_exceeded')
-  storage.setItem(experienceSpaceStorageKey, JSON.stringify(spaces))
 }
 
 export interface SpaceDifference {

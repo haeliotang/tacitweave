@@ -16,6 +16,9 @@ path = [
   "apps/desktop/src-tauri/capabilities/default.json",
   "apps/desktop/src-tauri/tauri.conf.json",
   "rust/Cargo.lock",
+  "security/CRYPTO-INVENTORY.json",
+  "security/release-trust.json",
+  "src/crypto/vectors/*.json",
   "NOTICE",
 ]
 SPDX-FileCopyrightText = "2026 Inceptless <support@inceptless.com>"
@@ -87,6 +90,8 @@ path = [
   "docs/privacy/history-audit-2026-11-01.md",
   "docs/refactor/baseline.md",
   "docs/refactor/plan.md",
+  "docs/decisions/0001-crypto-agility.md",
+  "docs/release-process.md",
   "docs/release-signing.md",
   "docs/research/gate-2-checklist.md",
   "docs/research/gate-2a-cyton-bench-plan.md",
@@ -100,6 +105,7 @@ path = [
   "docs/updater-plan.md",
   "docs/vision/bci-open-source-landscape.md",
   "docs/inner/evaluation.md",
+  "security/*.md",
 ]
 SPDX-FileCopyrightText = "2026 Inceptless <support@inceptless.com>"
 SPDX-License-Identifier = "CC-BY-4.0"

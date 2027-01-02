@@ -6,11 +6,12 @@
  *
  * The manifest binds dataset files, adapter version, canonical output and
  * reports by SHA-256. Verification never embeds or redistributes raw data; it
- * only checks that the named local files match the recorded hashes.
+ * only checks that the named local files match the recorded hashes. The
+ * manifest is not signed: pin its own SHA-256 to know which manifest was used.
  */
 import { createHash } from 'node:crypto'
-import { readFile, stat } from 'node:fs/promises'
-import { isAbsolute, normalize, relative, resolve, sep } from 'node:path'
+import { lstat, readFile } from 'node:fs/promises'
+import { isAbsolute, join, normalize, relative, sep } from 'node:path'
 
 export const EVIDENCE_MANIFEST_VERSION = 'lsm0-evidence-manifest-v1' as const
 
@@ -50,6 +51,7 @@ export type ManifestIssueCode =
   | 'invalid_hash'
   | 'invalid_path'
   | 'missing_file'
+  | 'symlink'
   | 'hash_mismatch'
   | 'size_mismatch'
   | 'missing_source'
@@ -135,9 +137,14 @@ export async function sha256File(path: string): Promise<string> {
 
 async function checkFile(baseDir: string, file: EvidenceFile): Promise<ManifestIssue[]> {
   if (!safeRelativePath(file.path)) return [{ code: 'invalid_path', path: file.path, message: 'path must be relative' }]
-  const fullPath = resolve(baseDir, file.path)
   try {
-    const info = await stat(fullPath)
+    // Check every component below the root: a linked directory would also leave the bundle.
+    let fullPath = baseDir
+    for (const part of normalize(file.path).split(sep)) {
+      fullPath = join(fullPath, part)
+      if ((await lstat(fullPath)).isSymbolicLink()) return [{ code: 'symlink', path: file.path, message: 'symbolic links are not accepted' }]
+    }
+    const info = await lstat(fullPath)
     if (!info.isFile()) return [{ code: 'missing_file', path: file.path, message: 'not a regular file' }]
     if (info.size !== file.bytes) return [{ code: 'size_mismatch', path: file.path, message: `expected ${file.bytes} bytes, got ${info.size}` }]
     const digest = await sha256File(fullPath)

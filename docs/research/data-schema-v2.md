@@ -6,6 +6,10 @@ SPDX-License-Identifier: CC-BY-4.0
 
 日期：2026-11-01。状态：已实现；无服务端。
 
+> **2026-12-27 注**：本文按写成时的内容保留。`local-dataset-v2` 导出格式仍在使用；应用锁、SQLite 存储、浏览器镜像和加密备份的描述**只适用于 v0.1.5 及更早版本**，相关章节另有标注。当前设计见[密码学架构](../../security/CRYPTO-ARCHITECTURE.md)、[密码策略](../../security/CRYPTO-POLICY.md)和[桌面外壳](../desktop-shell.md)。
+>
+> **忘记口令时先不要删除数据**：当前版本加密的数据可以用恢复密钥打开，见[不用应用恢复数据](../restore-without-app.md)。
+
 ## 导出格式
 
 `local-dataset-v2`：
@@ -39,6 +43,8 @@ SPDX-License-Identifier: CC-BY-4.0
 
 ## SQLite
 
+> **2026-12-27 注：本节只适用于 v0.1.5 及更早版本。** 当前版本把密文信封存入 `vault_state`，用 Argon2id 派生口令密钥，并提供恢复密钥；忘记口令不再只能删除数据。桌面端不再把记录镜像到浏览器 localStorage。明文行仍在 `local_state`。见[密码学架构](../../security/CRYPTO-ARCHITECTURE.md)第 2、3 节。
+
 Tauri 宿主在 app data 的 `tacitweave.db` 中写入 `local_state`：
 
 | key | value |
@@ -62,6 +68,8 @@ Tauri 宿主在 app data 的 `tacitweave.db` 中写入 `local_state`：
 - 若 encrypted payload 存在但旧 WebView 的 app-lock record 丢失，启动时会进入恢复锁屏；输入旧 PIN 后会重新建立 lock record。
 
 ## 导出与删除
+
+> **2026-12-27 注：本节的加密备份格式和 8 位口令只适用于 v0.1.5 及更早版本。** 当前版本仍可导入这种旧备份，但新备份使用 `tacitweave-envelope` v2（Argon2id），口令至少 15 个字符，没有恢复密钥。见[密码策略](../../security/CRYPTO-POLICY.md)和[不用应用恢复数据](../restore-without-app.md)。
 
 - 设置页可导出完整 v2、导出时间轴、导入 v1/v2、删除全部。
 - 可生成加密备份（`tacitweave-encrypted-backup-v1`）：PBKDF2 + AES-GCM，至少 8 位口令；口令不保存，无法找回。加密备份导入时会要求口令。

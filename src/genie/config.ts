@@ -6,9 +6,19 @@ import { z } from 'zod'
 // would need; the world renderer stays `requires_api_access` until all fields are
 // configured and the account has actual API access.
 
+/** User text and an API key go to this address: https only, no embedded credentials. */
+export function isSecureGenieUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && !url.username && !url.password
+  } catch {
+    return false
+  }
+}
+
 const configSchema = z.object({
   apiKey: z.string().min(1),
-  baseUrl: z.string().url(),
+  baseUrl: z.string().refine(isSecureGenieUrl),
   modelId: z.string().min(1),
 })
 

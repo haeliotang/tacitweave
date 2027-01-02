@@ -4,9 +4,9 @@ SPDX-License-Identifier: CC-BY-4.0
 -->
 # Signing setup: Apple and Windows
 
-日期：2026-11-04。本文是操作指南，不包含任何证书或私钥。
+日期：2026-12-26。本文是操作指南，不包含任何证书或私钥。
 
-> **不要把 `.p12` / `.pfx` / 私钥 / 密码提交到仓库或粘贴到聊天。** 只通过 GitHub Actions Secrets 或受保护的 release environment 提供。本仓库的 `.gitignore` 已阻止常见证书扩展名，但这只是防误提交，不是加密。
+> **不要把 `.p12` / `.pfx` / 私钥 / 密码提交到仓库或粘贴到聊天。** 只通过 GitHub Actions Secrets 或受保护的 release environment 提供。本仓库的 `.gitignore` 已阻止常见证书与私钥扩展名，但这只是防误提交，不是加密。证书文件始终放在仓库目录以外。
 
 官方参考：
 
@@ -23,7 +23,7 @@ SPDX-License-Identifier: CC-BY-4.0
 - 付费 Apple Developer Program 账号
 - **Developer ID Application** 证书（不是 Apple Development / iOS Distribution）
 - 证书对应的私钥（导出为 `.p12`）
-- Apple ID 的 app-specific password，或 App Store Connect API key
+- Apple ID 的 app-specific password
 - Team ID（10 位）
 
 免费账号不能公证，只能本机测试。
@@ -61,7 +61,9 @@ Developer ID Application: Your Name (TEAMID)
 
 ## 3. 把 macOS 证书放入 GitHub Secrets
 
-在仓库 **Settings → Secrets and variables → Actions → New repository secret** 添加：
+先在 **Settings → Environments** 创建 `release-signing` 与 `release`，设置审批人，并只允许 `v*` 标签使用。签名任务使用前者，发布任务使用后者。未配置规则时，这两个环境不提供任何保护。
+
+然后在 `release-signing` 环境中添加：
 
 | Secret | 内容 |
 | --- | --- |
@@ -73,69 +75,35 @@ Developer ID Application: Your Name (TEAMID)
 | `APPLE_TEAM_ID` | 10 位 Team ID |
 | `KEYCHAIN_PASSWORD` | CI 临时 keychain 的随机密码，不是 Apple 密码 |
 
-生成 base64：
+在仓库以外的私有临时目录生成 base64，用完即删。密码由 `gh` 提示输入，不要用 `--body`，否则会留在命令历史和进程列表里：
 
 ```sh
-openssl base64 -A -in certificate.p12 -out certificate-base64.txt
+umask 077
+WORK=$(mktemp -d)
+openssl base64 -A -in /path/outside/the/repo/certificate.p12 -out "$WORK/certificate"
+gh secret set APPLE_CERTIFICATE --env release-signing < "$WORK/certificate"
+rm -rf "$WORK"
+
+# 每条命令都会提示粘贴内容
+gh secret set APPLE_CERTIFICATE_PASSWORD --env release-signing
+gh secret set APPLE_SIGNING_IDENTITY --env release-signing
+gh secret set APPLE_ID --env release-signing
+gh secret set APPLE_PASSWORD --env release-signing
+gh secret set APPLE_TEAM_ID --env release-signing
+openssl rand -hex 32 | gh secret set KEYCHAIN_PASSWORD --env release-signing
 ```
 
-使用 GitHub CLI 设置（在本地安全终端执行）：
-
-```sh
-gh secret set APPLE_CERTIFICATE < certificate-base64.txt
-gh secret set APPLE_CERTIFICATE_PASSWORD --body 'P12_EXPORT_PASSWORD'
-gh secret set APPLE_SIGNING_IDENTITY --body 'Developer ID Application: Your Name (TEAMID)'
-gh secret set APPLE_ID --body 'you@example.com'
-gh secret set APPLE_PASSWORD --body 'APP_SPECIFIC_PASSWORD'
-gh secret set APPLE_TEAM_ID --body 'TEAMID'
-gh secret set KEYCHAIN_PASSWORD --body 'RANDOM_KEYCHAIN_PASSWORD'
-```
-
-删除本地 base64 临时文件；不要提交。
-
-### App Store Connect API key 替代方案
-
-如果不想用 Apple ID 密码，可以在 App Store Connect 创建 API key，然后使用：
-
-- `APPLE_API_ISSUER`
-- `APPLE_API_KEY`
-- `APPLE_API_KEY_PATH`
-
-把 `.p8` 作为 secret 内容在 CI 临时写入文件，再把路径赋给 `APPLE_API_KEY_PATH`。具体变量名以当前 Tauri 版本为准；参考官方 macOS 文档。
+脚本和工作流目前不支持 App Store Connect API key。
 
 ## 4. macOS CI 需要做什么
 
-Tauri 只会在 keychain 中已有证书、且设置了身份/公证变量时签名。GitHub Actions 的 macOS runner 是干净环境，需要先导入证书：
+[`macos-signed.yml`](../.github/workflows/macos-signed.yml) 已实现全部步骤，分为三个任务：
 
-```yaml
-- name: Import Apple certificate
-  env:
-    APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-    APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-    KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
-  run: |
-    echo "$APPLE_CERTIFICATE" | base64 --decode > certificate.p12
-    security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
-    security default-keychain -s build.keychain
-    security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
-    security set-keychain-settings -t 3600 -u build.keychain
-    security import certificate.p12 -k build.keychain \
-      -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-    security set-key-partition-list -S apple-tool:,apple:,codesign: \
-      -s -k "$KEYCHAIN_PASSWORD" build.keychain
-    security find-identity -v -p codesigning build.keychain
-    rm certificate.p12
+1. `build`：编译，没有任何 secret。
+2. `sign`：把证书导入临时 keychain，签名并公证，然后删除 keychain。不运行第三方构建代码。
+3. `publish`：核对已有资产的出处证明，再附加 zip 和 `SHA256SUMS-macos.txt`。
 
-- name: Build macOS
-  env:
-    APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-    APPLE_ID: ${{ secrets.APPLE_ID }}
-    APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-    APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-  run: cd apps/desktop && ../../node_modules/.bin/tauri build --bundles app
-```
-
-当前仓库的 `Desktop builds` matrix 只有 Linux/Windows；要发布签名 macOS 包，需要再加一个 `macos-latest` job，并把签名后的 `.app`/zip 附加到 Release。
+从要发布的标签启动它。
 
 ### 验证 macOS 产物
 
@@ -158,8 +126,11 @@ Tauri 在检测到 Apple 公证变量时会提交公证；最终必须看到 `sp
 4. 生成 base64：
 
 ```powershell
-certutil -encode certificate.pfx base64cert.txt
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\outside\the\repo\certificate.pfx")) |
+  gh secret set WINDOWS_CERTIFICATE --env release-signing
 ```
+
+不要用 `certutil -encode`：它会加入首尾标记行，CI 无法直接解码。
 
 GitHub Secrets：
 
@@ -170,9 +141,9 @@ GitHub Secrets：
 | `WINDOWS_CERTIFICATE_THUMBPRINT` | 证书指纹（可选，但便于配置） |
 
 ```sh
-gh secret set WINDOWS_CERTIFICATE < base64cert.txt
-gh secret set WINDOWS_CERTIFICATE_PASSWORD --body 'PFX_PASSWORD'
-gh secret set WINDOWS_CERTIFICATE_THUMBPRINT --body 'A1B1...'
+# 每条命令都会提示粘贴内容
+gh secret set WINDOWS_CERTIFICATE_PASSWORD --env release-signing
+gh secret set WINDOWS_CERTIFICATE_THUMBPRINT --env release-signing
 ```
 
 在 Windows runner 中导入：

@@ -12,7 +12,7 @@ test('explicit update check shows a newer release without downloading it', async
   await page.getByRole('button', { name: /Settings$/ }).click()
   await page.getByRole('button', { name: 'Check for updates' }).click()
   await expect(page.getByText('A new version is available')).toBeVisible()
-  await expect(page.getByRole('link', { name: /v0\.2\.0/ })).toHaveAttribute('href', 'https://example.test/release')
+  await expect(page.getByRole('link', { name: /v0\.2\.0/ })).toHaveAttribute('href', 'https://github.com/haeliotang/tacitweave/releases/tag/v0.2.0')
 })
 
 

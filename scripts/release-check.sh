@@ -5,21 +5,28 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-echo "1/8 dependency audit"
+echo "1/9 dependency audit"
 pnpm audit --audit-level high
-echo "2/8 unit tests"
+for manifest in rust/Cargo.toml apps/desktop/src-tauri/Cargo.toml; do
+  cargo deny --locked --manifest-path "$manifest" check advisories bans sources licenses
+done
+echo "2/9 crypto inventory and secret scan"
+pnpm crypto:inventory
+gitleaks git --redact=100 --no-banner .
+echo "3/9 unit tests"
 pnpm test
-echo "3/8 SIL harness"
+echo "4/9 SIL harness"
 pnpm sil:test
-echo "4/8 precision simulation"
+echo "5/9 precision simulation"
 pnpm lsm0:precision --replicates 50 --bootstrap 50
-echo "5/8 production build"
+echo "6/9 production build"
 pnpm build
-echo "6/8 bundle guard"
+echo "7/9 bundle guard"
 pnpm check:symbolic-path
-echo "7/8 browser E2E (requires pnpm e2e:install once)"
+echo "8/9 browser E2E (requires pnpm e2e:install once)"
 pnpm e2e
-echo "8/8 Rust host tests"
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+echo "9/9 Rust tests"
+cargo test --locked --manifest-path rust/Cargo.toml
+cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 
-echo "Release checks passed. Next: inspect the diff, tag vX.Y.Z, push the tag, then verify the Desktop builds release assets."
+echo "Release checks passed. Next: inspect the diff, tag vX.Y.Z, push the tag, verify the Desktop builds assets, then sign them offline (docs/release-signing.md). Until then the release is unsigned."

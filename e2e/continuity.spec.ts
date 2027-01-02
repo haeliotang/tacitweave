@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
+import { webState } from './helpers'
 
 test('a past fragment can be re-entered without overwriting the original', async ({ page }) => {
   await page.goto('/')
@@ -19,13 +20,12 @@ test('a past fragment can be re-entered without overwriting the original', async
 
   await expect(page.locator('.continuity-visit')).toHaveCount(2)
   await expect(page.locator('.continuity-detail-head').getByText(/2 visits/)).toBeVisible()
-  const motifCount = await page.evaluate(() => JSON.parse(localStorage.getItem('tacitweave.motifs.v1') ?? '[]').length)
-  expect(motifCount).toBe(3)
+  await expect.poll(async () => (await webState(page))?.snapshot?.motifs.length).toBe(3)
 
   await page.reload()
   await page.getByRole('button', { name: /Continuity$/ }).click()
   await expect(page.locator('.continuity-visit')).toHaveCount(2)
-  const linkCount = await page.evaluate(() => JSON.parse(localStorage.getItem('tacitweave.field-layout.v1') ?? '{"links":[]}').links.length)
+  const linkCount = (await webState(page))!.snapshot!.field.links.length
   expect(linkCount).toBeGreaterThanOrEqual(1)
 
   await page.getByRole('button', { name: /Settings$/ }).click()

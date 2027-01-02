@@ -67,8 +67,14 @@ impl CaptureProvenance {
         if !self.duration_sec.is_finite() || self.duration_sec <= 0.0 {
             return Err("durationSec must be a positive finite number".into());
         }
-        if self.sha256.len() != 64 || !self.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err("sha256 must be a 64-character hex string".into());
+        // Lowercase only, as in src/capture.ts: verification compares the text.
+        if self.sha256.len() != 64
+            || !self
+                .sha256
+                .bytes()
+                .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err("sha256 must be a 64-character lowercase hex string".into());
         }
         if OffsetDateTime::parse(&self.created_at, &Rfc3339).is_err() {
             return Err("createdAt must be an RFC 3339 timestamp".into());
@@ -282,6 +288,8 @@ mod tests {
         assert!(capture.validate().is_err());
         capture.duration_sec = 75.0;
         capture.sha256 = "short".into();
+        assert!(capture.validate().is_err());
+        capture.sha256 = "A".repeat(64);
         assert!(capture.validate().is_err());
         capture.sha256 = "a".repeat(64);
         capture.created_at = "not-a-date".into();

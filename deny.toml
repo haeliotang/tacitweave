@@ -1,5 +1,22 @@
 # SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Run for both manifests: rust/Cargo.toml and apps/desktop/src-tauri/Cargo.toml.
+[advisories]
+yanked = "deny"
+ignore = [
+  # Unmaintained, not vulnerable. Build-time macro pulled in by glib-macros
+  # through Tauri's GTK 3 bindings; there is no compatible replacement.
+  { id = "RUSTSEC-2024-0370", reason = "unmaintained build-time macro through Tauri GTK 3" },
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
 [licenses]
 confidence-threshold = 0.8
 allow = [

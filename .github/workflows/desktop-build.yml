@@ -1,36 +1,52 @@
 # SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Every job uses the commit this run was started from (github.sha): it is the one
+# that is tested, built, shown in the app and named by the provenance. To rebuild
+# another branch or tag, start the workflow from that ref.
 name: Desktop builds
 
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: Release tag to attach assets to
-        required: true
-        default: v0.1.5
-      ref:
-        description: Optional branch or tag to build (defaults to the tag input)
-        required: false
-        default: ''
       publish:
-        description: Upload artifacts to the release
+        description: Attach the files to the release (only when started from a v* tag)
         required: true
         type: boolean
-        default: true
+        default: false
   push:
     tags:
       - 'v*'
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
+  source:
+    name: Check the source commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Publish only from a tag that matches the app version
+        if: github.event_name == 'push' || inputs.publish
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" != tag ]; then
+            echo "publishing needs a tag: start this workflow from the release tag, not from a branch" >&2
+            exit 1
+          fi
+          node scripts/check-release-version.mjs "$REF_NAME"
+
   verify:
+    needs: source
     uses: ./.github/workflows/ci.yml
 
+  # Runs third-party build code, so it gets no secrets, no write access and no shared cache.
   build:
     needs: verify
     name: ${{ matrix.name }} bundle
@@ -40,62 +56,41 @@ jobs:
         include:
           - name: Linux
             os: ubuntu-22.04
-            artifact: linux
+            artifact: release-linux
             bundles: appimage,deb
             files: |
               apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
               apps/desktop/src-tauri/target/release/bundle/deb/*.deb
           - name: Windows
             os: windows-latest
-            artifact: windows
+            artifact: unsigned-windows
             bundles: nsis
             files: |
               apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.inputs.ref || github.event.inputs.tag || github.ref }}
-
-      - name: Verify release tag matches app version
-        shell: bash
-        run: node scripts/check-release-version.mjs "${{ github.event.inputs.tag || github.ref_name }}"
-
-      - uses: pnpm/action-setup@v4
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10.32.1
-
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
-          cache: pnpm
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          workspaces: apps/desktop/src-tauri -> target
-
+          toolchain: 1.94.0
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            build-essential \
-            curl \
-            wget \
-            file \
-            libxdo-dev \
-            libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - run: pnpm install --frozen-lockfile
       - name: Build ${{ matrix.name }} bundle
         shell: bash
         env:
@@ -103,7 +98,7 @@ jobs:
           VITE_SOURCE_COMMIT: ${{ github.sha }}
         run: |
           cd apps/desktop
-          ../../node_modules/.bin/tauri build --bundles "${{ matrix.bundles }}"
+          ../../node_modules/.bin/tauri build --bundles "${{ matrix.bundles }}" -- --locked
 
       - name: Smoke test Linux bundle
         if: runner.os == 'Linux'
@@ -130,33 +125,6 @@ jobs:
             kill "$pid" 2>/dev/null || true
           ' bash "$APP"
 
-      - name: Sign Windows installer (optional)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
-          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
-        run: |
-          if (-not $env:WINDOWS_CERTIFICATE) {
-            Write-Host "WINDOWS_CERTIFICATE not configured; unsigned installer remains"
-            exit 0
-          }
-          $pfx = Join-Path $env:RUNNER_TEMP "tacitweave.pfx"
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-          $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
-          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password -PassThru
-          $thumbprint = if ($env:WINDOWS_CERTIFICATE_THUMBPRINT) { $env:WINDOWS_CERTIFICATE_THUMBPRINT } else { $cert.Thumbprint }
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
-          if (-not $signtool) { throw "signtool.exe not found" }
-          $timestamp = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }
-          $installer = Get-ChildItem "apps/desktop/src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
-          if (-not $installer) { throw "NSIS installer not found" }
-          & $signtool.FullName sign /sha1 $thumbprint /fd SHA256 /tr $timestamp /td SHA256 $installer.FullName
-          & $signtool.FullName verify /pa /v $installer.FullName
-          Remove-Item -Force $pfx
-
       - name: Smoke test Windows bundle
         if: runner.os == 'Windows'
         shell: pwsh
@@ -177,55 +145,141 @@ jobs:
           Stop-Process -Name "tacitweave-desktop", "Tacitweave" -Force -ErrorAction SilentlyContinue
 
       - name: Upload ${{ matrix.name }} artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: tacitweave-${{ matrix.artifact }}-${{ github.event.inputs.tag || github.ref_name }}
+          name: ${{ matrix.artifact }}
           path: ${{ matrix.files }}
           if-no-files-found: error
           retention-days: 7
 
-  release:
-    name: Attach assets to release
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
+  # Separate from the build so that build code never sees the certificate.
+  sign-windows:
+    name: Sign Windows installer (optional)
     needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    runs-on: windows-latest
+    environment: release-signing
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref_name }}
+          name: unsigned-windows
+          path: installer
+      - name: Sign with Authenticode when a certificate is configured
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          if (-not $env:WINDOWS_CERTIFICATE) {
+            Write-Host "WINDOWS_CERTIFICATE not configured; unsigned installer remains"
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "tacitweave.pfx"
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+            $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password -PassThru
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $pfx
+          }
+          $thumbprint = if ($env:WINDOWS_CERTIFICATE_THUMBPRINT) { $env:WINDOWS_CERTIFICATE_THUMBPRINT } else { $cert.Thumbprint }
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          $timestamp = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }
+          $installer = Get-ChildItem "installer/*.exe" | Select-Object -First 1
+          if (-not $installer) { throw "NSIS installer not found" }
+          & $signtool.FullName sign /sha1 $thumbprint /fd SHA256 /tr $timestamp /td SHA256 $installer.FullName
+          if ($LASTEXITCODE -ne 0) { throw "signing failed" }
+          & $signtool.FullName verify /pa /v $installer.FullName
+          if ($LASTEXITCODE -ne 0) { throw "signature verification failed" }
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
+          name: release-windows
+          path: installer/*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job with write access. It runs no build or package code.
+  publish:
+    name: Attach assets to release
+    if: github.event_name == 'push' || inputs.publish
+    needs: [build, sign-windows]
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: The tag must still name the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$TAG" --jq .sha)" = "$GITHUB_SHA"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
           path: release-assets
+          merge-multiple: true
 
       - name: Generate SHA256SUMS
         run: |
-          find release-assets -type f ! -name SHA256SUMS.txt -print0 | while IFS= read -r -d '' file; do
-            (cd "$(dirname "$file")" && sha256sum "$(basename "$file")")
-          done | sort -k2 > release-assets/SHA256SUMS.txt
-          cat release-assets/SHA256SUMS.txt
+          (cd release-assets && sha256sum -- * > "$RUNNER_TEMP/sums" && mv "$RUNNER_TEMP/sums" SHA256SUMS.txt && cat SHA256SUMS.txt)
 
-      - name: Upload assets
+      # The release keys are offline, so CI output is unsigned here by design.
+      # Any other result than "unsigned" means unexpected or invalid files.
+      - name: State the release signature status
+        id: signature
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          TAG: ${{ github.ref_name }}
         run: |
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            NOTES_FILE="docs/release-notes/${TAG}.md"
-            if [ -f "$NOTES_FILE" ]; then
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file "$NOTES_FILE"
-            else
-              gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "Desktop builds for $TAG."
-            fi
-          fi
-          find release-assets -type f -print
-          find release-assets -type f -exec gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber {} +
-          mkdir -p verified-assets
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir verified-assets --clobber
-          (cd verified-assets && sha256sum -c SHA256SUMS.txt)
+          code=0
+          node scripts/release-signature.mjs verify release-assets --version "${TAG#v}" --commit "$GITHUB_SHA" || code=$?
+          if [ "$code" != 3 ]; then echo "unexpected release signature result: $code" >&2; exit 1; fi
+          echo "::warning title=Unsigned release::These files have no project release signature."
+          node scripts/release-signature.mjs status | tee -a "$GITHUB_STEP_SUMMARY"
+          if node scripts/release-signature.mjs status | grep -q '^epoch [0-9]*: active$'; then echo "draft=true" >> "$GITHUB_OUTPUT"; else echo "draft=false" >> "$GITHUB_OUTPUT"; fi
 
       - name: Attest release artifacts
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
-          subject-path: 'release-assets/**/*'
+          subject-path: 'release-assets/*'
+
+      # Assets of an existing release are never replaced: gh fails if a name is taken.
+      - name: Upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          DRAFT: ${{ steps.signature.outputs.draft }}
+        run: |
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            NOTES="$RUNNER_TEMP/notes.md"
+            if [ -f "docs/release-notes/$TAG.md" ]; then cat "docs/release-notes/$TAG.md" > "$NOTES"; else echo "Desktop builds for $TAG." > "$NOTES"; fi
+            {
+              echo
+              echo "**Release signature: UNSIGNED.** SHA256SUMS.txt detects a damaged download, not a replaced one. To check that a file was built by this repository's workflow:"
+              echo
+              echo '```sh'
+              echo "gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/desktop-build.yml --source-ref refs/tags/$TAG --source-digest $GITHUB_SHA"
+              echo "# macOS files (names with 'macos'):"
+              echo "gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/macos-signed.yml --source-ref refs/tags/$TAG --source-digest $GITHUB_SHA"
+              echo '```'
+            } >> "$NOTES"
+            # With an active release key the release stays a draft until it is signed offline.
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file "$NOTES" --draft="$DRAFT"
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" release-assets/*
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/uploaded"
+          (cd "$RUNNER_TEMP/uploaded" && sha256sum -c "$GITHUB_WORKSPACE/release-assets/SHA256SUMS.txt")

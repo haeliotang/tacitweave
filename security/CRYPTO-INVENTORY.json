@@ -1,0 +1,615 @@
+{
+  "cbom": {
+    "bomFormat": "CycloneDX",
+    "specVersion": "1.6",
+    "version": 1,
+    "metadata": {
+      "component": {
+        "type": "application",
+        "bom-ref": "tacitweave",
+        "name": "tacitweave"
+      }
+    },
+    "components": [
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/aes-256-gcm",
+        "name": "AES-256-GCM",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "ae",
+            "parameterSetIdentifier": "256",
+            "mode": "gcm",
+            "cryptoFunctions": [
+              "encrypt",
+              "decrypt"
+            ],
+            "classicalSecurityLevel": 256,
+            "nistQuantumSecurityLevel": 5
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/argon2id",
+        "name": "Argon2id",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "kdf",
+            "cryptoFunctions": [
+              "keyderive"
+            ]
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/pbkdf2-hmac-sha-256",
+        "name": "PBKDF2-HMAC-SHA-256",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "kdf",
+            "parameterSetIdentifier": "120000",
+            "cryptoFunctions": [
+              "keyderive"
+            ]
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/pbkdf2-hmac-sha-256-2048",
+        "name": "PBKDF2-HMAC-SHA-256 (2048 iterations)",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "kdf",
+            "parameterSetIdentifier": "2048",
+            "cryptoFunctions": [
+              "keyderive"
+            ]
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/aes-256-cbc",
+        "name": "AES-256-CBC",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "block-cipher",
+            "parameterSetIdentifier": "256",
+            "mode": "cbc",
+            "padding": "pkcs7",
+            "cryptoFunctions": [
+              "encrypt",
+              "decrypt"
+            ],
+            "classicalSecurityLevel": 256,
+            "nistQuantumSecurityLevel": 5
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/hkdf-sha-256",
+        "name": "HKDF-SHA-256",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "kdf",
+            "parameterSetIdentifier": "256",
+            "cryptoFunctions": [
+              "keyderive"
+            ]
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/hmac-sha-256",
+        "name": "HMAC-SHA-256",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "mac",
+            "parameterSetIdentifier": "256",
+            "cryptoFunctions": [
+              "tag"
+            ]
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/sha-256",
+        "name": "SHA-256",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "hash",
+            "parameterSetIdentifier": "256",
+            "cryptoFunctions": [
+              "digest"
+            ],
+            "classicalSecurityLevel": 128,
+            "nistQuantumSecurityLevel": 2
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/blake2b-512",
+        "name": "BLAKE2b-512",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "hash",
+            "parameterSetIdentifier": "512",
+            "cryptoFunctions": [
+              "digest"
+            ]
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/csprng",
+        "name": "Operating system random generator",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "drbg",
+            "cryptoFunctions": [
+              "generate"
+            ]
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/ed25519",
+        "name": "Ed25519",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "signature",
+            "parameterSetIdentifier": "Ed25519",
+            "cryptoFunctions": [
+              "keygen",
+              "sign",
+              "verify"
+            ],
+            "classicalSecurityLevel": 128,
+            "nistQuantumSecurityLevel": 0
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/ml-dsa-65",
+        "name": "ML-DSA-65",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "signature",
+            "parameterSetIdentifier": "65",
+            "cryptoFunctions": [
+              "keygen",
+              "sign",
+              "verify"
+            ],
+            "nistQuantumSecurityLevel": 3
+          }
+        }
+      },
+      {
+        "type": "cryptographic-asset",
+        "bom-ref": "alg/slh-dsa-sha2-128s",
+        "name": "SLH-DSA-SHA2-128s",
+        "cryptoProperties": {
+          "assetType": "algorithm",
+          "algorithmProperties": {
+            "primitive": "signature",
+            "parameterSetIdentifier": "SHA2-128s",
+            "cryptoFunctions": [
+              "keygen",
+              "sign",
+              "verify"
+            ],
+            "nistQuantumSecurityLevel": 1
+          }
+        }
+      },
+      {
+        "type": "library",
+        "bom-ref": "pkg:npm/%40noble/hashes@2.5.1",
+        "name": "@noble/hashes",
+        "version": "2.5.1",
+        "purl": "pkg:npm/%40noble/hashes@2.5.1",
+        "properties": [
+          {
+            "name": "tacitweave:lockfile",
+            "value": "pnpm-lock.yaml"
+          }
+        ]
+      },
+      {
+        "type": "library",
+        "bom-ref": "pkg:cargo/sha2@0.10.9",
+        "name": "sha2",
+        "version": "0.10.9",
+        "purl": "pkg:cargo/sha2@0.10.9",
+        "properties": [
+          {
+            "name": "tacitweave:lockfile",
+            "value": "rust/Cargo.lock"
+          },
+          {
+            "name": "tacitweave:lockfile",
+            "value": "apps/desktop/src-tauri/Cargo.lock"
+          }
+        ]
+      },
+      {
+        "type": "library",
+        "bom-ref": "pkg:cargo/digest@0.10.7",
+        "name": "digest",
+        "version": "0.10.7",
+        "purl": "pkg:cargo/digest@0.10.7",
+        "properties": [
+          {
+            "name": "tacitweave:lockfile",
+            "value": "rust/Cargo.lock"
+          },
+          {
+            "name": "tacitweave:lockfile",
+            "value": "apps/desktop/src-tauri/Cargo.lock"
+          }
+        ]
+      },
+      {
+        "type": "library",
+        "bom-ref": "pkg:cargo/block-buffer@0.10.4",
+        "name": "block-buffer",
+        "version": "0.10.4",
+        "purl": "pkg:cargo/block-buffer@0.10.4",
+        "properties": [
+          {
+            "name": "tacitweave:lockfile",
+            "value": "rust/Cargo.lock"
+          },
+          {
+            "name": "tacitweave:lockfile",
+            "value": "apps/desktop/src-tauri/Cargo.lock"
+          }
+        ]
+      },
+      {
+        "type": "library",
+        "bom-ref": "pkg:cargo/crypto-common@0.1.7",
+        "name": "crypto-common",
+        "version": "0.1.7",
+        "purl": "pkg:cargo/crypto-common@0.1.7",
+        "properties": [
+          {
+            "name": "tacitweave:lockfile",
+            "value": "rust/Cargo.lock"
+          },
+          {
+            "name": "tacitweave:lockfile",
+            "value": "apps/desktop/src-tauri/Cargo.lock"
+          }
+        ]
+      },
+      {
+        "type": "library",
+        "bom-ref": "pkg:cargo/cpufeatures@0.2.17",
+        "name": "cpufeatures",
+        "version": "0.2.17",
+        "purl": "pkg:cargo/cpufeatures@0.2.17",
+        "properties": [
+          {
+            "name": "tacitweave:lockfile",
+            "value": "rust/Cargo.lock"
+          },
+          {
+            "name": "tacitweave:lockfile",
+            "value": "apps/desktop/src-tauri/Cargo.lock"
+          }
+        ]
+      },
+      {
+        "type": "library",
+        "bom-ref": "pkg:cargo/getrandom@0.3.4",
+        "name": "getrandom",
+        "version": "0.3.4",
+        "purl": "pkg:cargo/getrandom@0.3.4",
+        "properties": [
+          {
+            "name": "tacitweave:lockfile",
+            "value": "apps/desktop/src-tauri/Cargo.lock"
+          }
+        ]
+      },
+      {
+        "type": "library",
+        "bom-ref": "pkg:cargo/getrandom@0.4.3",
+        "name": "getrandom",
+        "version": "0.4.3",
+        "purl": "pkg:cargo/getrandom@0.4.3",
+        "properties": [
+          {
+            "name": "tacitweave:lockfile",
+            "value": "apps/desktop/src-tauri/Cargo.lock"
+          }
+        ]
+      }
+    ],
+    "dependencies": [
+      {
+        "ref": "pkg:npm/%40noble/hashes@2.5.1",
+        "provides": [
+          "alg/argon2id"
+        ]
+      },
+      {
+        "ref": "pkg:cargo/sha2@0.10.9",
+        "provides": [
+          "alg/sha-256"
+        ]
+      }
+    ]
+  },
+  "tacitweave": {
+    "inventoryVersion": 1,
+    "reviewed": "2026-12-27",
+    "policy": {
+      "version": 1,
+      "defaultSuite": "TW-A256GCM-HKDFSHA256-ARGON2ID-1",
+      "suites": [
+        {
+          "id": "TW-A256GCM-HKDFSHA256-ARGON2ID-1",
+          "status": "approved",
+          "aead": "AES-256-GCM",
+          "hash": "SHA-256",
+          "passwordKdf": "argon2id",
+          "defaults": {
+            "memoryKiB": 65536,
+            "passes": 3,
+            "lanes": 1
+          },
+          "accepted": {
+            "min": {
+              "memoryKiB": 19456,
+              "passes": 2,
+              "lanes": 1
+            },
+            "max": {
+              "memoryKiB": 262144,
+              "passes": 8,
+              "lanes": 4
+            }
+          }
+        }
+      ],
+      "maxPlaintextBytes": 33554432,
+      "passphrasePolicy": {
+        "unlockMinLength": 8,
+        "backupMinLength": 15,
+        "digitsOnlyMinLength": 12,
+        "maxLength": 256
+      }
+    },
+    "usages": [
+      {
+        "id": "local-vault-and-backup",
+        "purpose": "Encrypt local records and exported backups; passphrase and recovery key slots",
+        "status": "approved",
+        "assets": [
+          "alg/aes-256-gcm",
+          "alg/argon2id",
+          "alg/hkdf-sha-256",
+          "alg/sha-256",
+          "alg/csprng"
+        ],
+        "locations": [
+          "src/crypto/envelope.ts",
+          "src/crypto/provider.ts"
+        ],
+        "quantumRelevance": "Symmetric only. Grover's algorithm does not threaten 256-bit keys in practice; the passphrase remains the weak point."
+      },
+      {
+        "id": "legacy-read",
+        "purpose": "Read v0.1.5 data and backups once, to move them to the current envelope",
+        "status": "decrypt-only",
+        "assets": [
+          "alg/aes-256-gcm",
+          "alg/pbkdf2-hmac-sha-256",
+          "alg/sha-256"
+        ],
+        "locations": [
+          "src/crypto/legacy.ts"
+        ],
+        "quantumRelevance": "Symmetric only. Weak against guessing with ordinary computers, which is why it is read-only."
+      },
+      {
+        "id": "envelope-reference",
+        "purpose": "Independent reader for cross-checks and recovery without the app",
+        "status": "approved",
+        "assets": [
+          "alg/aes-256-gcm",
+          "alg/argon2id",
+          "alg/hkdf-sha-256",
+          "alg/sha-256"
+        ],
+        "locations": [
+          "scripts/envelope-reference.mjs"
+        ],
+        "quantumRelevance": "Same as local-vault-and-backup."
+      },
+      {
+        "id": "device-bridge",
+        "purpose": "Mutual authentication and frame integrity on the loopback device bridge; no confidentiality",
+        "status": "approved",
+        "assets": [
+          "alg/hkdf-sha-256",
+          "alg/hmac-sha-256",
+          "alg/csprng"
+        ],
+        "locations": [
+          "src/crypto/bridge-auth.ts",
+          "src/crypto/provider.ts",
+          "scripts/bci3-bridge.ts"
+        ],
+        "quantumRelevance": "Symmetric only, with a 256-bit shared token."
+      },
+      {
+        "id": "release-signature",
+        "purpose": "Hybrid release signature; both algorithms must verify. keygen writes the private keys as encrypted PEM files (PBES2: AES-256-CBC, unauthenticated, with a weak PBKDF2 derivation), so they need a random passphrase and encrypted media; it refuses to write them unencrypted unless --allow-unencrypted is given, which is meant for test keys only",
+        "status": "approved",
+        "assets": [
+          "alg/ed25519",
+          "alg/ml-dsa-65",
+          "alg/sha-256",
+          "alg/aes-256-cbc",
+          "alg/pbkdf2-hmac-sha-256-2048"
+        ],
+        "locations": [
+          "scripts/release-signature.mjs"
+        ],
+        "quantumRelevance": "A future quantum computer breaks Ed25519 but not ML-DSA-65; a flaw in ML-DSA-65 leaves Ed25519."
+      },
+      {
+        "id": "release-recovery-root",
+        "purpose": "Offline root that introduces, retires and revokes release key epochs. keygen writes the private keys as encrypted PEM files (PBES2: AES-256-CBC, unauthenticated, with a weak PBKDF2 derivation), so they need a random passphrase and encrypted media; it refuses to write them unencrypted unless --allow-unencrypted is given, which is meant for test keys only",
+        "status": "approved",
+        "assets": [
+          "alg/slh-dsa-sha2-128s",
+          "alg/sha-256",
+          "alg/aes-256-cbc",
+          "alg/pbkdf2-hmac-sha-256-2048"
+        ],
+        "locations": [
+          "scripts/release-signature.mjs"
+        ],
+        "quantumRelevance": "Hash-based, so it does not share the lattice assumption."
+      },
+      {
+        "id": "updater-signature",
+        "purpose": "Check Tauri updater signatures before writing latest.json; the updater is not enabled",
+        "status": "tool-only",
+        "assets": [
+          "alg/ed25519",
+          "alg/blake2b-512"
+        ],
+        "locations": [
+          "scripts/make-updater-manifest.mjs"
+        ],
+        "quantumRelevance": "Ed25519 alone is quantum-vulnerable. The format is fixed by Tauri; do not rely on it without the hybrid release signature."
+      },
+      {
+        "id": "crypto-benchmark",
+        "purpose": "Measure the shipped algorithms with synthetic data and throw-away keys",
+        "status": "tool-only",
+        "assets": [
+          "alg/aes-256-gcm",
+          "alg/argon2id",
+          "alg/hkdf-sha-256",
+          "alg/hmac-sha-256",
+          "alg/ed25519",
+          "alg/ml-dsa-65",
+          "alg/slh-dsa-sha2-128s",
+          "alg/csprng"
+        ],
+        "locations": [
+          "scripts/crypto-benchmark.ts"
+        ],
+        "quantumRelevance": "None: it protects nothing."
+      },
+      {
+        "id": "evidence-and-capture-digests",
+        "purpose": "Detect changed evidence files and captured media; not proof of origin",
+        "status": "approved",
+        "assets": [
+          "alg/sha-256"
+        ],
+        "locations": [
+          "src/evidence-manifest.ts",
+          "rust/crates/tacitweave-ops/src/capture.rs"
+        ],
+        "quantumRelevance": "Collision resistance stays adequate."
+      },
+      {
+        "id": "record-identifiers",
+        "purpose": "crypto.randomUUID for record ids; not a secret or a key",
+        "status": "not-security",
+        "assets": [
+          "alg/csprng"
+        ],
+        "locations": [
+          "src/experience-space.ts",
+          "src/inner-encounter.ts",
+          "src/motif-journal.ts",
+          "src/relationship.ts",
+          "src/signal-session.ts",
+          "src/symbolic-session.ts"
+        ],
+        "quantumRelevance": "None."
+      }
+    ],
+    "externalBoundaries": [
+      {
+        "name": "GitHub build provenance (Sigstore)",
+        "algorithms": "ECDSA P-256 and P-384 certificates, SHA-256 digests",
+        "control": "GitHub and Sigstore",
+        "quantumRelevance": "Forgeable by a future quantum computer. An authenticity risk, not a harvest-now risk.",
+        "plan": "Keep as an additional check; adopt post-quantum support when the service offers it."
+      },
+      {
+        "name": "TLS to GitHub (optional update check, downloads, CI)",
+        "algorithms": "Negotiated by the WebView, operating system and server",
+        "control": "External",
+        "quantumRelevance": "Carries public release data only.",
+        "plan": "Follow platform defaults."
+      },
+      {
+        "name": "Apple Developer ID and Windows Authenticode",
+        "algorithms": "RSA or ECDSA, chosen by the certificate authority",
+        "control": "Apple, Microsoft and the certificate authority",
+        "quantumRelevance": "Quantum-vulnerable signatures. Published assets are not signed this way today.",
+        "plan": "Required for platform trust; the hybrid release signature is independent of it."
+      },
+      {
+        "name": "Git object ids",
+        "algorithms": "SHA-1 with collision detection",
+        "control": "Git and GitHub",
+        "quantumRelevance": "Not the concern; SHA-1 collisions are a present weakness.",
+        "plan": "Release manifests list SHA-256 of every file; the commit id only names the source."
+      },
+      {
+        "name": "WebSocket opening handshake",
+        "algorithms": "SHA-1, required by RFC 6455",
+        "control": "ws package and the WebView",
+        "quantumRelevance": "None: it is not used for security. The bridge protocol authenticates separately.",
+        "plan": "None."
+      },
+      {
+        "name": "Package and crate integrity",
+        "algorithms": "SHA-512 (pnpm), SHA-256 (cargo)",
+        "control": "npm and crates.io",
+        "quantumRelevance": "Collision resistance stays adequate.",
+        "plan": "None."
+      }
+    ],
+    "limitations": [
+      "The check reads source text and lock files. It does not see cryptography inside dependencies, the WebView or the operating system.",
+      "Packages are matched by name. A package with a neutral name is not noticed, and names built or loaded indirectly at run time are not seen.",
+      "An algorithm name that reaches a primitive through a variable is compared only with the forbidden algorithms, not with the allow list."
+    ]
+  }
+}

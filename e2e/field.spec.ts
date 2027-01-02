@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { expect, test } from '@playwright/test'
+import { webState } from './helpers'
 
 test('demo field supports drag, links and persistence', async ({ page }) => {
   await page.goto('/')
@@ -12,13 +13,14 @@ test('demo field supports drag, links and persistence', async ({ page }) => {
   const node = page.locator('.field-node').first()
   const box = await node.boundingBox()
   expect(box).not.toBeNull()
-  const before = await page.evaluate(() => JSON.parse(localStorage.getItem('tacitweave.field-layout.v1') ?? '{}').positions)
+  await expect.poll(async () => (await webState(page))?.mode).toBe('plain')
+  const positions = async () => (await webState(page))!.snapshot!.field.positions
+  const before = await positions()
   await page.mouse.move(box!.x + box!.width / 2, box!.y + 18)
   await page.mouse.down()
   await page.mouse.move(box!.x + box!.width / 2 + 55, box!.y + 48)
   await page.mouse.up()
-  const after = await page.evaluate(() => JSON.parse(localStorage.getItem('tacitweave.field-layout.v1') ?? '{}').positions)
-  expect(after).not.toEqual(before)
+  await expect.poll(positions).not.toEqual(before)
 
   await page.getByLabel('Time range').selectOption('30d')
   await expect(page.locator('.field-node')).toHaveCount(2)

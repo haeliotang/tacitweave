@@ -6,7 +6,7 @@
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT/apps/desktop"
-CARGO_PROFILE_RELEASE_STRIP=none ../../node_modules/.bin/tauri build --bundles app
+CARGO_PROFILE_RELEASE_STRIP=none ../../node_modules/.bin/tauri build --bundles app -- --locked
 APP="$ROOT/apps/desktop/src-tauri/target/release/bundle/macos/Tacitweave.app"
 [ -d "$APP" ] || { echo "app bundle missing" >&2; exit 1; }
 EXEC="$APP/Contents/MacOS/tacitweave-desktop"
@@ -15,7 +15,8 @@ if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
   sh "$ROOT/scripts/sign-macos-app.sh" "$APP"
   exit $?
 fi
-codesign --force --deep --sign - --entitlements "$ROOT/apps/desktop/src-tauri/Entitlements.plist" "$APP"
+# Same hardened runtime as a Developer ID build (blocks library injection).
+codesign --force --deep --options runtime --sign - --entitlements "$ROOT/apps/desktop/src-tauri/Entitlements.plist" "$APP"
 VERSION=$(node -p "require('$ROOT/apps/desktop/src-tauri/tauri.conf.json').version")
 ARCH=$(uname -m)
 OUT="$ROOT/dist/release"

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { trimText } from './motif-journal'
 import { createRelationshipTrigger, responses, type RelationshipContinuityRef, type RelationshipInput, type RelationshipTrigger } from './relationship'
 import { breaths, regions, sensations } from './somatic'
 
@@ -61,7 +62,7 @@ export function createRelationshipRevisit(entries: readonly RelationshipTrigger[
     parentId: source.id,
     visit,
     action: 're-enter',
-    ...(input.note?.trim() ? { note: input.note.trim().slice(0, 200) } : {}),
+    ...(input.note?.trim() ? { note: trimText(input.note, 200) } : {}),
   }
   return createRelationshipTrigger({
     role: input.role,

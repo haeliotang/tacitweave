@@ -38,6 +38,9 @@ export interface SignalSession {
   }
 }
 
+/** Not Math.max(...gaps): a long capture has more samples than a call may have arguments. */
+const largestGap = (gaps: number[]) => gaps.length ? gaps.reduce((largest, gap) => Math.max(largest, gap)) : null
+
 export function createSignalSession(timeline: SignalTimeline, now = new Date().toISOString(), id: string = crypto.randomUUID()): SignalSession {
   const summary = summarizeTimeline(timeline)
   const ordered = [...timeline.samples].sort((left, right) => left.tMs - right.tMs)
@@ -49,14 +52,14 @@ export function createSignalSession(timeline: SignalTimeline, now = new Date().t
       sampleCount: samples.length,
       firstMs: samples[0]?.tMs ?? 0,
       lastMs: samples[samples.length - 1]?.tMs ?? 0,
-      maxGapMs: gaps.length ? Math.max(...gaps) : null,
+      maxGapMs: largestGap(gaps),
     }
   })
   const gaps = ordered.slice(1).map((sample, index) => sample.tMs - ordered[index].tMs)
   const quality = {
     firstSampleMs: ordered[0]?.tMs ?? 0,
     lastSampleMs: ordered[ordered.length - 1]?.tMs ?? 0,
-    maxGapMs: gaps.length ? Math.max(...gaps) : null,
+    maxGapMs: largestGap(gaps),
     gapsOverOneSecond: gaps.filter(gap => gap > 1000).length,
     samplesPerSecond: summary.durationSec > 0 ? Number((summary.sampleCount / summary.durationSec).toFixed(3)) : 0,
   }
@@ -91,34 +94,6 @@ export function isSignalSession(value: unknown): value is SignalSession {
     && Array.isArray(session.summary?.byKind)
     && (session.version === 'signal-session-v1' || (Array.isArray(session.summary.bySource) && session.summary.bySource.every(source => typeof source.sourceId === 'string' && typeof source.sampleCount === 'number' && typeof source.firstMs === 'number' && typeof source.lastMs === 'number')))
     && (session.version === 'signal-session-v1' || (Boolean(session.summary.quality) && typeof session.summary.quality?.firstSampleMs === 'number' && typeof session.summary.quality?.lastSampleMs === 'number' && typeof session.summary.quality?.gapsOverOneSecond === 'number' && typeof session.summary.quality?.samplesPerSecond === 'number'))
-}
-
-export interface SignalSessionStorageLike {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-  removeItem(key: string): void
-}
-
-export const signalSessionStorageKey = 'tacitweave.signal-sessions.v1'
-const maxSessions = 100
-
-export function loadSignalSessions(storage: SignalSessionStorageLike): SignalSession[] {
-  try {
-    const raw = storage.getItem(signalSessionStorageKey)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter(isSignalSession).slice(0, maxSessions) : []
-  } catch {
-    return []
-  }
-}
-
-export function saveSignalSessions(storage: SignalSessionStorageLike, sessions: SignalSession[]) {
-  storage.setItem(signalSessionStorageKey, JSON.stringify(sessions.slice(0, maxSessions)))
-}
-
-export function clearSignalSessions(storage: SignalSessionStorageLike) {
-  storage.removeItem(signalSessionStorageKey)
 }
 
 export function removeSignalSession(sessions: SignalSession[], id: string): SignalSession[] {

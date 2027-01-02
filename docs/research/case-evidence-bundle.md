@@ -49,7 +49,8 @@ canonical：
 ## 验证
 
 ```bash
-pnpm evidence:verify --manifest <bundle>/manifest.json --root <bundle>
+pnpm evidence:verify --manifest <bundle>/manifest.json --root <bundle> \
+  --expect-manifest-sha256 7a99a5954ba4bff960c702e3fee08e4f348db4704dbf832f57efa1060820f88c
 ```
 
 ```text

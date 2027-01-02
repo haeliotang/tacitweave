@@ -6,9 +6,9 @@
 This is an example, not a hardware validation. It requires:
     pip install brainflow
 
-Run it as a local daemon and pipe stdout into the bridge:
+It opens no socket. Pipe stdout into the bridge, which authenticates the app:
     python scripts/brainflow_bridge.example.py --board 0 --kind eda --channel 0 \
-      | pnpm bci:bridge --port 8765 --token local-dev-token --rate 1
+      | pnpm bci:bridge --rate 10 --origin unknown
 
 Only derived samples are emitted; no raw neural data is written by this script.
 The `--kind`/`--channel` mapping is the operator's responsibility and must be

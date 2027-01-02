@@ -98,29 +98,3 @@ export function attachFieldNode(layout: FieldLayout, sourceKey: string, targetKe
 export function resetFieldPositions(layout: FieldLayout): FieldLayout {
   return { ...layout, positions: {} }
 }
-
-
-export interface FieldStorageLike {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-  removeItem(key: string): void
-}
-
-export function loadFieldLayout(storage: FieldStorageLike): FieldLayout {
-  try {
-    const raw = storage.getItem(fieldStorageKey)
-    if (!raw) return emptyFieldLayout()
-    const parsed: unknown = JSON.parse(raw)
-    return isFieldLayout(parsed) ? parsed : emptyFieldLayout()
-  } catch {
-    return emptyFieldLayout()
-  }
-}
-
-export function saveFieldLayout(storage: FieldStorageLike, layout: FieldLayout) {
-  storage.setItem(fieldStorageKey, JSON.stringify(layout))
-}
-
-export function clearFieldLayout(storage: FieldStorageLike) {
-  storage.removeItem(fieldStorageKey)
-}

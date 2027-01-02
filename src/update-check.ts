@@ -2,23 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 export interface ReleaseInfo {
   tagName: string
-  name: string
   url: string
-  publishedAt: string
 }
 
-export type UpdateStatus =
-  | { kind: 'idle' }
-  | { kind: 'checking' }
-  | { kind: 'current'; latest: ReleaseInfo }
-  | { kind: 'available'; latest: ReleaseInfo }
-  | { kind: 'error'; message: string }
-
-const releaseApi = 'https://api.github.com/repos/haeliotang/tacitweave/releases/latest'
+const repository = 'haeliotang/tacitweave'
+const releaseApi = `https://api.github.com/repos/${repository}/releases/latest`
+const timeoutMs = 10_000
+const maxResponseCharacters = 1_000_000
 
 function parseVersion(value: string) {
-  const match = value.trim().replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)/)
-  return match ? match.slice(1).map(Number) : null
+  const match = /^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(-[0-9A-Za-z.-]{1,40})?$/.exec(value)
+  return match && { numbers: match.slice(1, 4).map(Number), prerelease: match[4] !== undefined }
 }
 
 export function compareReleaseVersion(current: string, latestTag: string): 'current' | 'available' | 'unknown' {
@@ -26,21 +20,22 @@ export function compareReleaseVersion(current: string, latestTag: string): 'curr
   const right = parseVersion(latestTag)
   if (!left || !right) return 'unknown'
   for (let index = 0; index < 3; index += 1) {
-    if (right[index] > left[index]) return 'available'
-    if (right[index] < left[index]) return 'current'
+    if (right.numbers[index] !== left.numbers[index]) return right.numbers[index] > left.numbers[index] ? 'available' : 'current'
   }
-  return 'current'
+  return left.prerelease && !right.prerelease ? 'available' : 'current'
 }
 
+/** Uses only the tag from the response; the link always points to this project's releases. */
 export async function fetchLatestRelease(fetcher: typeof fetch = fetch): Promise<ReleaseInfo> {
-  const response = await fetcher(releaseApi, { headers: { Accept: 'application/vnd.github+json' } })
-  if (!response.ok) throw new Error(`github_release_${response.status}`)
-  const data = await response.json() as { tag_name?: unknown; name?: unknown; html_url?: unknown; published_at?: unknown }
-  if (typeof data.tag_name !== 'string' || typeof data.html_url !== 'string') throw new Error('invalid_release_payload')
-  return {
-    tagName: data.tag_name,
-    name: typeof data.name === 'string' ? data.name : data.tag_name,
-    url: data.html_url,
-    publishedAt: typeof data.published_at === 'string' ? data.published_at : '',
-  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const response = await fetcher(releaseApi, { headers: { Accept: 'application/vnd.github+json' }, signal: controller.signal })
+    if (!response.ok) throw new Error(`github_release_${response.status}`)
+    const text = await response.text()
+    if (text.length > maxResponseCharacters) throw new Error('invalid_release_payload')
+    const tagName = (JSON.parse(text) as { tag_name?: unknown } | null)?.tag_name
+    if (typeof tagName !== 'string' || !parseVersion(tagName)) throw new Error('invalid_release_payload')
+    return { tagName, url: `https://github.com/${repository}/releases/tag/${tagName}` }
+  } finally { clearTimeout(timer) }
 }

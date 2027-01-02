@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Inceptless <support@inceptless.com>
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { createMotif, type ContinuityRef, type MotifEntry, type MotifSymbolic } from './motif-journal'
+import { createMotif, trimText, type ContinuityRef, type MotifEntry, type MotifSymbolic } from './motif-journal'
 import type { SomaticCapture } from './somatic'
 import type { SymbolicAgencyEvent } from './encounter'
 
@@ -85,7 +85,7 @@ export function createRevisit(motifs: readonly MotifEntry[], sourceId: string, i
     parentId: source.id,
     visit,
     action: 're-enter',
-    ...(input.note?.trim() ? { note: input.note.trim().slice(0, 200) } : {}),
+    ...(input.note?.trim() ? { note: trimText(input.note, 200) } : {}),
   }
   return createMotif({
     name: input.name ?? source.name,
